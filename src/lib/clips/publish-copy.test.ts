@@ -401,7 +401,7 @@ describe("pickTranscriptRow", () => {
           lang: "fr",
           window_start_sec: 12,
           window_end_sec: 40,
-          stt_version: "v11",
+          stt_version: "v12",
           groq_model: "whisper-large-v3-turbo",
         },
       ],

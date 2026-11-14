@@ -349,8 +349,8 @@ export async function indexJobTranscript({
   }
 }
 
-/** Version du JSON Whisper mis en cache (chemin R2 transcriptions/v11/). */
-export const WHISPER_STT_VERSION = "v11";
+/** Version du JSON Whisper mis en cache (chemin R2 transcriptions/v12/). */
+export const WHISPER_STT_VERSION = "v12";
 
 /** Colonnes pour une liste ou un contrôle. Jamais transcript, jamais *. */
 export const VIDEO_TRANSCRIPT_META_COLUMNS =

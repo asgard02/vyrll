@@ -19,7 +19,7 @@ export const TIMED_TRANSCRIPT_MAX_CHARS = 50_000;
 export const CHAPTERS_PANEL_TOGGLE = "closed";
 
 /** Aligné sur backend-clips/transcript-index.js. */
-const WHISPER_STT_VERSION = "v11";
+const WHISPER_STT_VERSION = "v12";
 const GROQ_STT_MODEL = "whisper-large-v3-turbo";
 
 const OPENAI_URL = "https://api.openai.com/v1/chat/completions";

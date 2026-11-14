@@ -4,6 +4,7 @@ import {
   addGapFillItems,
   mergeWhisperChunkParts,
   rebuildSegmentsFromWords,
+  wordsFromTimedSegments,
 } from "./whisper-merge.js";
 
 function words(rows) {
@@ -241,5 +242,32 @@ describe("addGapFillItems", () => {
     assert.equal(overlaps(merged), false);
     assert.equal(texts(merged).filter((word) => word === "je").length, 1);
     assert.equal(texts(merged).filter((word) => word === "la").length, 1);
+  });
+});
+
+describe("wordsFromTimedSegments", () => {
+  it("keeps text returned without word timestamps", () => {
+    const converted = wordsFromTimedSegments([
+      { text: "ce texte existe", start: 0.5, end: 2.0 },
+    ]);
+
+    assert.deepEqual(texts(converted), ["ce", "texte", "existe"]);
+    assert.deepEqual(converted, [
+      { word: "ce", start: 0.5, end: 1.0 },
+      { word: "texte", start: 1.0, end: 1.5 },
+      { word: "existe", start: 1.5, end: 2.0 },
+    ]);
+    assert.equal(overlaps(converted), false);
+  });
+
+  it("ignores empty or invalid segments", () => {
+    assert.deepEqual(
+      wordsFromTimedSegments([
+        { text: "", start: 0, end: 1 },
+        { text: "invalid", start: 2, end: 2 },
+        { text: "missing", start: undefined, end: 3 },
+      ]),
+      []
+    );
   });
 });

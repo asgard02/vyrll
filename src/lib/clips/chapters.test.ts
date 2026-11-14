@@ -262,7 +262,7 @@ describe("long youtube transcript", () => {
       lang: "fr",
       window_start_sec: null,
       window_end_sec: null,
-      stt_version: "v11",
+      stt_version: "v12",
       groq_model: "whisper-large-v3-turbo",
     };
   }

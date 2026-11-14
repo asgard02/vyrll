@@ -49,6 +49,7 @@ import {
   addGapFillItems,
   mergeWhisperChunkParts,
   rebuildSegmentsFromWords,
+  wordsFromTimedSegments,
 } from "./whisper-merge.js";
 import {
   sourceMetaFromYtDlpPrint,
@@ -511,6 +512,8 @@ const PYTHON_DIAG_KEEP = [
   "[RENDER]",
   "[TIMING]",
   "[CAPTIONS]",
+  "[VAD]",
+  "[SUBS]",
   "[STREAM]",
   "[LAYOUT]",
   "[CLEAN]",
@@ -4445,7 +4448,17 @@ async function fillWhisperWordGaps(
   for (const row of results) {
     if (!row?.part) continue;
     const { g, part } = row;
-    for (const w of part?.words ?? []) {
+    const apiWords = Array.isArray(part?.words) ? part.words : [];
+    const partWords = apiWords.length
+      ? apiWords
+      : wordsFromTimedSegments(part?.segments);
+    if (!apiWords.length && partWords.length) {
+      console.log(
+        `[whisper] gap-fill recovered ${partWords.length} words from timed segments ` +
+          `${g.start.toFixed(1)}s→${g.end.toFixed(1)}s`
+      );
+    }
+    for (const w of partWords) {
       incomingWords.push({
         ...w,
         start: (Number(w.start) || 0) + g.start,

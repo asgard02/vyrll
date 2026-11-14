@@ -14,6 +14,35 @@ function midpoint(item) {
 }
 
 /**
+ * Whisper peut renvoyer des segments horodatés sans tableau `words`, surtout
+ * sur les courtes tranches utilisées pour réparer un trou. Dans ce cas, on
+ * répartit les mots du segment sur sa durée afin que le texte ne soit pas
+ * perdu au moment de reconstruire les sous-titres.
+ *
+ * @param {{ text?: string, start?: number, end?: number }[]} segments
+ */
+export function wordsFromTimedSegments(segments) {
+  const words = [];
+  for (const segment of segments || []) {
+    const start = Number(segment?.start);
+    const end = Number(segment?.end);
+    const tokens = String(segment?.text || "").trim().split(/\s+/).filter(Boolean);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || !tokens.length) {
+      continue;
+    }
+    const step = (end - start) / tokens.length;
+    for (let i = 0; i < tokens.length; i++) {
+      words.push({
+        word: tokens[i],
+        start: start + i * step,
+        end: start + (i + 1) * step,
+      });
+    }
+  }
+  return increasingTimes(words);
+}
+
+/**
  * Temps croissants. Un mot verrouillé n'est pas réécrit :
  * c'est le mot ajouté d'avant qui est raccourci.
  * @param {object[]} items
