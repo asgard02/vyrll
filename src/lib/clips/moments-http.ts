@@ -7,6 +7,10 @@ import {
   pipelineHasChosenMoments,
   pipelineObject,
 } from "@/lib/clips/moments-choice";
+import {
+  parseMontageAutoSettings,
+  type MontageAutoSettings,
+} from "@/lib/clips/montage-auto";
 
 export const PAUSE_MOMENT_RPC = "clip_jobs_pause_moment_choice";
 
@@ -121,6 +125,12 @@ export async function postMomentChoice(
   const pipeline = pipelineObject(job.pipeline) ?? {};
   pipeline.etape = "moments_prets";
   pipeline.moments_choisis = matched.chosen;
+  const requestedMontage =
+    body && typeof body === "object"
+      ? (body as { montage_auto?: unknown }).montage_auto
+      : undefined;
+  const montageAuto: MontageAutoSettings = parseMontageAutoSettings(requestedMontage);
+  pipeline.montage_auto = montageAuto;
 
   const { data: updated, error } = await deps.admin
     .from("clip_jobs")

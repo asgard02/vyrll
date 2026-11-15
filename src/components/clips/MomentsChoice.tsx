@@ -22,6 +22,10 @@ import {
 import { InfoHint } from "@/components/ui/InfoHint";
 import { youtubeMomentEmbedUrl } from "@/lib/youtube";
 import { renderStartLine } from "@/lib/clips/render-start";
+import {
+  DEFAULT_MONTAGE_AUTO,
+  type MontageAutoIntensity,
+} from "@/lib/clips/montage-auto";
 
 type SortMode = "score" | "order";
 
@@ -108,6 +112,10 @@ export function MomentsChoice({
   const [preview, setPreview] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [montageAuto, setMontageAuto] = useState(DEFAULT_MONTAGE_AUTO.enabled);
+  const [montageIntensity, setMontageIntensity] = useState<MontageAutoIntensity>(
+    DEFAULT_MONTAGE_AUTO.intensity
+  );
   const [now, setNow] = useState(() => Date.now());
   const [frozenAt, setFrozenAt] = useState<string | null>(pausedAt);
   const pauseSent = useRef(Boolean(pausedAt));
@@ -208,7 +216,15 @@ export function MomentsChoice({
       const res = await fetch(`/api/clips/${jobId}/moments`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ moments: momentsBody, renderStartedAt: startedAt }),
+        body: JSON.stringify({
+          moments: momentsBody,
+          renderStartedAt: startedAt,
+          montage_auto: {
+            enabled: montageAuto,
+            intensity: montageIntensity,
+            version: 1,
+          },
+        }),
       });
       if (!res.ok) {
         setError(t("error"));
@@ -340,6 +356,38 @@ export function MomentsChoice({
           ) : t("videoClipLimit", { count: quota })}
         </p>
       ) : null}
+
+      <section className="mb-5 rounded-2xl border border-border bg-card p-4" aria-labelledby="montage-auto-title">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 id="montage-auto-title" className="text-[15px] font-medium text-foreground">{t("montageAuto")}</h2>
+            <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{t("montageAutoHint")}</p>
+          </div>
+          <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-[13px] font-medium text-foreground">
+            <input
+              type="checkbox"
+              checked={montageAuto}
+              onChange={(event) => { touch(); setMontageAuto(event.target.checked); }}
+              className="size-4 accent-primary"
+            />
+            {t("montageAutoEnable")}
+          </label>
+        </div>
+        {montageAuto ? (
+          <div className="mt-3 flex gap-2" role="group" aria-label={t("montageAutoIntensity")}>
+            {(["light", "dynamic"] as const).map((intensity) => (
+              <button
+                key={intensity}
+                type="button"
+                onClick={() => { touch(); setMontageIntensity(intensity); }}
+                className={`${PILL} h-9 border ${montageIntensity === intensity ? "border-foreground bg-foreground text-background" : "border-border bg-background text-foreground"}`}
+              >
+                {intensity === "light" ? t("montageAutoLight") : t("montageAutoDynamic")}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </section>
 
       {preview ? (
         <div className="mb-5 aspect-video overflow-hidden rounded-2xl border border-border bg-black">

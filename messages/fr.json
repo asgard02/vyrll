@@ -1207,6 +1207,12 @@
       "notifyAsk": "Préviens-moi quand les moments sont prêts",
       "paused": "en pause",
       "rendering": "Le rendu est lancé.",
+      "montageAuto": "Montage auto",
+      "montageAutoHint": "Ajoute un rythme léger : zooms sur le visage, hook, barre de progression et médias pertinents si disponibles.",
+      "montageAutoEnable": "Activer",
+      "montageAutoIntensity": "Intensité du montage auto",
+      "montageAutoLight": "Léger",
+      "montageAutoDynamic": "Dynamique",
       "error": "Le choix n'a pas pu partir. Réessaie."
     },
     "monteur": {

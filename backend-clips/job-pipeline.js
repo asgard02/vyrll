@@ -28,6 +28,7 @@ const PIPELINE_EXTRAS = [
   "moments_prets_at",
   "clips_demandes",
   "choix_en_cours_at",
+  "montage_auto",
 ];
 
 export function emptyPipelineState() {
@@ -38,6 +39,7 @@ export function emptyPipelineState() {
     sur: null,
     echec: false,
     moments: [],
+    montage_auto: { enabled: false, intensity: "light", version: 1 },
   };
 }
 
@@ -99,6 +101,14 @@ export function normalizePipeline(state) {
   if (readyAt) row.moments_prets_at = readyAt;
   const demand = positiveInt(src.clips_demandes);
   if (demand) row.clips_demandes = demand;
+  const montage = src.montage_auto && typeof src.montage_auto === "object" && !Array.isArray(src.montage_auto)
+    ? src.montage_auto
+    : null;
+  row.montage_auto = {
+    enabled: montage?.enabled === true,
+    intensity: montage?.intensity === "dynamic" ? "dynamic" : "light",
+    version: 1,
+  };
   const choosingAt = isoField(src.choix_en_cours_at);
   if (choosingAt) row.choix_en_cours_at = choosingAt;
   return row;

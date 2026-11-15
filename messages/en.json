@@ -1207,6 +1207,12 @@
       "notifyAsk": "Tell me when the moments are ready",
       "paused": "paused",
       "rendering": "Rendering has started.",
+      "montageAuto": "Auto edit",
+      "montageAutoHint": "Adds a light rhythm: face-aware zooms, a hook, a progress bar, and relevant media when available.",
+      "montageAutoEnable": "Enable",
+      "montageAutoIntensity": "Auto edit intensity",
+      "montageAutoLight": "Light",
+      "montageAutoDynamic": "Dynamic",
       "error": "The choice could not be sent. Try again."
     },
     "monteur": {
