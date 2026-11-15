@@ -66,6 +66,9 @@ function pexelsCandidate(video, insertDuration) {
     Number(a.height) * Number(a.width) - Number(b.height) * Number(b.width)
   ))[0];
   const pageUrl = isHttps(video?.url) ? String(video.url) : "";
+  const author = cleanText(video?.user?.name, 120);
+  const authorProfileUrl = isHttps(video?.user?.url) ? String(video.user.url) : "";
+  if (!pageUrl || !author || !authorProfileUrl) return null;
   return {
     provider: "pexels",
     id: String(video?.id || ""),
@@ -76,8 +79,8 @@ function pexelsCandidate(video, insertDuration) {
     download_url: String(finalFile.link),
     preview_url: String(previewFile.link),
     page_url: pageUrl,
-    author: cleanText(video?.user?.name, 120),
-    author_profile_url: isHttps(video?.user?.url) ? String(video.user.url) : "",
+    author,
+    author_profile_url: authorProfileUrl,
     title: cleanText(video?.title || sourceSlug(pageUrl), 180),
     tags: Array.isArray(video?.tags) ? video.tags.map((tag) => cleanText(tag, 80)).filter(Boolean) : [],
   };
@@ -109,6 +112,9 @@ function pixabayCandidate(hit, insertDuration) {
     Number(a.height) * Number(a.width) - Number(b.height) * Number(b.width)
   ))[0];
   const pageUrl = isHttps(hit?.pageURL) ? String(hit.pageURL) : "";
+  const author = cleanText(hit?.user, 120);
+  const authorProfileUrl = pixabayProfileUrl(hit);
+  if (!pageUrl || !author || !authorProfileUrl) return null;
   return {
     provider: "pixabay",
     id: String(hit?.id || ""),
@@ -119,8 +125,8 @@ function pixabayCandidate(hit, insertDuration) {
     download_url: String(finalFile.url),
     preview_url: String(previewFile.url),
     page_url: pageUrl,
-    author: cleanText(hit?.user, 120),
-    author_profile_url: pixabayProfileUrl(hit),
+    author,
+    author_profile_url: authorProfileUrl,
     title: cleanText(sourceSlug(pageUrl), 180),
     tags: cleanText(hit?.tags, 500).split(",").map((tag) => tag.trim()).filter(Boolean),
   };
@@ -181,19 +187,13 @@ async function downloadFile(fetchImpl, url, destination, maxBytes, timeoutMs) {
   return destination;
 }
 
-async function makeVisionSheet(runCommand, videoPath, destination, duration) {
-  const at = [0.25, 0.5, 0.75].map((part) => Math.max(0, duration * part));
+async function makeVisionFrame(runCommand, videoPath, destination, duration) {
+  const at = Math.max(0, duration * 0.5);
   await runCommand("ffmpeg", [
     "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-    "-ss", at[0].toFixed(3), "-i", videoPath,
-    "-ss", at[1].toFixed(3), "-i", videoPath,
-    "-ss", at[2].toFixed(3), "-i", videoPath,
-    "-filter_complex",
-    "[0:v]scale=240:426:force_original_aspect_ratio=increase,crop=240:426[a];" +
-      "[1:v]scale=240:426:force_original_aspect_ratio=increase,crop=240:426[b];" +
-      "[2:v]scale=240:426:force_original_aspect_ratio=increase,crop=240:426[c];" +
-      "[a][b][c]hstack=inputs=3[sheet]",
-    "-map", "[sheet]", "-frames:v", "1", destination,
+    "-ss", at.toFixed(3), "-i", videoPath,
+    "-vf", "scale=360:640:force_original_aspect_ratio=increase,crop=360:640",
+    "-frames:v", "1", destination,
   ]);
   return destination;
 }
@@ -214,7 +214,7 @@ async function scoreVisionGroup({ group, intent, query, sensitive, model, create
       `Chapter intention: ${cleanText(intent, 300)}\n` +
       `Requested visible scene: ${cleanText(query, 120)}\n` +
       `Sensitive chapter: ${sensitive ? "yes" : "no"}\n` +
-      "Each image is one candidate and contains three chronological frames from that video. " +
+      "Each image is one candidate and contains its middle frame. " +
       "Return JSON {candidates:[{index,accepted,action_score,intent_score,quality_score,portrait_score,has_logo_or_brand,has_identifiable_people,reason}]}. " +
       "Priorities: visible dynamic action, then connection to the intention, then image quality and vertical framing. " +
       "Reject every candidate with any visible logo, trademark or brand. " +
@@ -332,7 +332,7 @@ export function createPrimaryMontageMediaService({
         tempPaths.push(videoPath, sheetPath);
         try {
           await downloadFile(fetchImpl, entry.candidate.preview_url, videoPath, MAX_PREVIEW_BYTES, 20_000);
-          await makeVisionSheet(runCommand, videoPath, sheetPath, entry.candidate.duration);
+          await makeVisionFrame(runCommand, videoPath, sheetPath, entry.candidate.duration);
           const data = await fs.readFile(sheetPath);
           prepared.push({
             ...entry,
