@@ -1449,6 +1449,7 @@ def _encode_hybrid_timeline(
     hook_scale: float,
     hook_box_width: float,
     tmp: str,
+    montage_plan: dict | None = None,
 ) -> None:
     """Encode all mono/split runs from one normalized FFmpeg frame timeline."""
     import render_subtitles as rs
@@ -1461,8 +1462,27 @@ def _encode_hybrid_timeline(
         f"setpts=PTS-STARTPTS[base]",
         f"[base]split={len(runs)}" + "".join(f"[run{i}]" for i in range(len(runs))),
     ]
+    montage_broll = _montage_broll_items(montage_plan, duration) if montage_plan else []
+    montage_sfx = _montage_sfx_items(montage_plan, duration) if montage_plan else []
     extra_inputs: list[str] = []
+    # A hybrid run has its own local clock. Give every intersecting run a
+    # separate input so a B-roll can cross a camera cut without reusing an
+    # already-consumed filter pad or restarting its visible action.
+    broll_inputs: dict[tuple[int, int], int] = {}
     next_input = 1
+    for run_idx, (start_frame, end_frame, _is_split) in enumerate(runs):
+        run_start = start_frame / out_fps
+        run_end = end_frame / out_fps
+        for bidx, item in enumerate(montage_broll):
+            if item["end"] <= run_start or item["start"] >= run_end:
+                continue
+            broll_inputs[(run_idx, bidx)] = next_input
+            extra_inputs.extend(["-i", item["path"]])
+            next_input += 1
+    sfx_input_start = next_input
+    for item in montage_sfx:
+        extra_inputs.extend(["-i", item["path"]])
+    next_input = sfx_input_start + len(montage_sfx)
 
     for i, (start_frame, end_frame, is_split) in enumerate(runs):
         run_frames = end_frame - start_frame
@@ -1590,7 +1610,7 @@ def _encode_hybrid_timeline(
                 f"[r{i}]split=2[rt{i}][rb{i}];"
                 f"[rt{i}]{top_filter},scale={out_w}:{top_h}:flags=lanczos[top{i}];"
                 f"[rb{i}]{bot_filter},scale={out_w}:{bot_h}:flags=lanczos[bot{i}];"
-                f"[top{i}][bot{i}]vstack=inputs=2,setsar=1,format=yuv420p[pre{i}]"
+                f"[top{i}][bot{i}]vstack=inputs=2,setsar=1,format=yuv420p[{'prebase' if montage_plan else 'pre'}{i}]"
             )
         else:
             x0, y0, w0, h0 = track_crop_at_output_frame(
@@ -1646,7 +1666,38 @@ def _encode_hybrid_timeline(
             camera_debug_trace.append_json(mono_trace)
             graph.append(
                 f"[r{i}]sendcmd=f='{_filter_path(cmd_path)}',crop={w0}:{h0}:{x0}:{y0},"
-                f"scale={out_w}:{out_h}:flags=lanczos,setsar=1,format=yuv420p[pre{i}]"
+                f"scale={out_w}:{out_h}:flags=lanczos,setsar=1,format=yuv420p[{'prebase' if montage_plan else 'pre'}{i}]"
+            )
+        if montage_plan:
+            source = f"prebase{i}"
+            for bidx, item in enumerate(montage_broll):
+                local_start = max(0.0, item["start"] - run_start)
+                local_end = min(run_duration, item["end"] - run_start)
+                if local_end <= local_start:
+                    continue
+                input_idx = broll_inputs.get((i, bidx))
+                if input_idx is None:
+                    continue
+                source_offset = max(0.0, run_start - item["start"])
+                visible_duration = local_end - local_start
+                broll_label = f"hbr{i}_{bidx}"
+                graph.append(
+                    f"[{input_idx}:v]trim=start={source_offset:.3f}:duration={visible_duration:.3f},"
+                    f"setpts=PTS-STARTPTS+{local_start:.3f}/TB,"
+                    f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                    f"crop={out_w}:{out_h},setsar=1,format=yuv420p[{broll_label}]"
+                )
+                out_label = f"hmove{i}_{bidx}"
+                graph.append(
+                    f"[{source}][{broll_label}]overlay=0:0:eof_action=pass:format=auto:"
+                    f"enable='between(t,{local_start:.3f},{local_end:.3f})'[{out_label}]"
+                )
+                source = out_label
+            prog_label = f"hprog{i}"
+            progress_h = 8 if str(montage_plan.get("tier") or "") == "paid" else 6
+            graph.append(
+                f"[{source}]drawbox=x=0:y=0:w='iw*min(1,(t+{run_start:.6f})/{max(duration, 0.01):.6f})':"
+                f"h={progress_h}:color=0xF7C948:t=fill[pre{i}]"
             )
         graph.append(_relabel_caption_graph(run_cap, i))
 
@@ -1655,18 +1706,315 @@ def _encode_hybrid_timeline(
         graph.append("".join(f"[clean{i}]" for i in range(len(runs))) + f"concat=n={len(runs)}:v=1:a=0[cleanout]")
 
     fps_arg = f"{out_fps:.3f}".rstrip("0").rstrip(".")
+    audio_map = "0:a:0?"
+    clean_audio_map = "0:a:0?"
+    if montage_sfx:
+        audio_labels = ["[voice]"]
+        graph.append("[0:a:0]aresample=48000[voice]")
+        for idx, item in enumerate(montage_sfx):
+            delay_ms = max(0, int(round(item["start"] * 1000)))
+            gain = 10 ** (item["gain_db"] / 20.0)
+            label = f"hsfx{idx}"
+            graph.append(f"[{sfx_input_start + idx}:a]volume={gain:.6f},adelay={delay_ms}|{delay_ms},aresample=48000[{label}]")
+            audio_labels.append(f"[{label}]")
+        graph.append("".join(audio_labels) + f"amix=inputs={len(audio_labels)}:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[hmix]")
+        if clean_output:
+            graph.append("[hmix]asplit=2[haout][haclean]")
+            audio_map, clean_audio_map = "[haout]", "[haclean]"
+        else:
+            audio_map = "[hmix]"
+
     cmd = [
         "ffmpeg", "-y", "-nostdin", "-hide_banner",
         "-ss", f"{max(0.0, start):.6f}", "-t", f"{duration:.6f}", "-accurate_seek", "-i", video_path,
         *extra_inputs,
         "-filter_complex", ";".join(graph),
-        "-frames:v", str(total_frames), "-map", "[vout]", "-map", "0:a:0?", *_output_codec_args(fps_arg), output_path,
+        "-frames:v", str(total_frames), "-map", "[vout]", "-map", audio_map, *_output_codec_args(fps_arg), output_path,
     ]
     if clean_output:
         cmd.extend([
-            "-frames:v", str(total_frames), "-map", "[cleanout]", "-map", "0:a:0?", *_output_codec_args(fps_arg), clean_output,
+            "-frames:v", str(total_frames), "-map", "[cleanout]", "-map", clean_audio_map, *_output_codec_args(fps_arg), clean_output,
         ])
     _run_ffmpeg(cmd, "hybrid-timeline")
+
+
+def _montage_number(value: Any, fallback: float = 0.0) -> float:
+    try:
+        parsed = float(value)
+        return parsed if np.isfinite(parsed) else fallback
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _montage_zoom_runs(
+    duration: float,
+    out_fps: float,
+    zooms: list,
+) -> list[tuple[int, int, float]]:
+    """Turn a declarative edit plan into fixed-size crop runs.
+
+    FFmpeg's crop filter cannot reliably change its dimensions at runtime in
+    this renderer.  A short sequence of static crops gives us an ease-out
+    slow zoom without `zoompan`, while `sendcmd` keeps each crop centred on
+    the tracked face.
+    """
+    total = max(1, int(round(max(0.01, duration) * out_fps)))
+    factors = [1.0] * total
+    for event in zooms if isinstance(zooms, list) else []:
+        if not isinstance(event, dict):
+            continue
+        start = int(max(0, min(total - 1, round(_montage_number(event.get("start")) * out_fps))))
+        end = int(max(start + 1, min(total, round(_montage_number(event.get("end")) * out_fps))))
+        target = max(1.0, min(1.20, _montage_number(event.get("factor"), 1.0)))
+        if str(event.get("type") or "").lower() == "slow":
+            span = max(1, end - start)
+            for frame in range(start, end):
+                # Quadratic ease-out: a perceptible start, then a soft settle.
+                p = (frame - start + 1) / span
+                factors[frame] = max(factors[frame], 1.0 + (target - 1.0) * (1.0 - (1.0 - p) ** 2))
+        else:
+            for frame in range(start, end):
+                factors[frame] = max(factors[frame], target)
+
+    runs: list[tuple[int, int, float]] = []
+    run_start = 0
+    current = factors[0]
+    for frame in range(1, total + 1):
+        changed = frame == total or abs(factors[frame] - current) > 0.012
+        if changed:
+            runs.append((run_start, frame, round(current, 4)))
+            if frame < total:
+                run_start = frame
+                current = factors[frame]
+    # Sub-frame source material can make 2-frame runs noisy and expensive.
+    # Keep the scheduler's visual rhythm but merge a run shorter than 2 frames.
+    merged: list[tuple[int, int, float]] = []
+    for start, end, factor in runs:
+        if merged and end - start < 2:
+            prev_start, _prev_end, prev_factor = merged[-1]
+            merged[-1] = (prev_start, end, prev_factor)
+        else:
+            merged.append((start, end, factor))
+    return merged or [(0, total, 1.0)]
+
+
+def _montage_broll_items(plan: dict, duration: float) -> list[dict]:
+    items: list[dict] = []
+    for raw in plan.get("broll", []) if isinstance(plan, dict) else []:
+        if not isinstance(raw, dict):
+            continue
+        local_path = str(raw.get("local_path") or "")
+        start = _montage_number(raw.get("start"), -1.0)
+        end = _montage_number(raw.get("end"), -1.0)
+        asset = raw.get("asset") if isinstance(raw.get("asset"), dict) else {}
+        if (
+            not local_path
+            or not os.path.isfile(local_path)
+            or str(asset.get("kind") or "") != "video"
+            or start < 2.0
+            or end <= start
+        ):
+            continue
+        chapter_start = _montage_number(raw.get("chapter_start"), 0.0)
+        chapter_end = _montage_number(raw.get("chapter_end"), duration)
+        start = max(2.0, chapter_start, min(max(2.0, duration - 1.5), start))
+        end = min(duration - 1.5, chapter_end, end, start + 4.0)
+        if end - start < 2.0:
+            continue
+        items.append({
+            "path": local_path,
+            "kind": "video",
+            "start": start,
+            "end": end,
+            "mode": "full",
+        })
+    return items
+
+
+def _montage_sfx_items(plan: dict, duration: float) -> list[dict]:
+    items: list[dict] = []
+    last = -99.0
+    for raw in plan.get("sfx", []) if isinstance(plan, dict) else []:
+        if not isinstance(raw, dict):
+            continue
+        local_path = str(raw.get("local_path") or "")
+        start = _montage_number(raw.get("start"), -1.0)
+        if not local_path or not os.path.isfile(local_path) or not (0 <= start < duration) or start - last < 1.9:
+            continue
+        items.append({
+            "path": local_path,
+            "start": start,
+            "gain_db": max(-18.0, min(-12.0, _montage_number(raw.get("gain_db"), -15.0))),
+        })
+        last = start
+    return items
+
+
+def _encode_montage_timeline(
+    *,
+    video_path: str,
+    start: float,
+    duration: float,
+    output_path: str,
+    clean_output: str | None,
+    blocks: list,
+    style: str,
+    font_path: str,
+    fonts_dir: str,
+    out_w: int,
+    out_h: int,
+    out_fps: float,
+    src_w: int,
+    src_h: int,
+    fps_src: float,
+    cx_smooth: np.ndarray | None,
+    cy_smooth: np.ndarray | None,
+    zoom_smooth: np.ndarray | None,
+    hook_text: str | None,
+    hook_duration: float,
+    hook_style: str,
+    caption_dy: int,
+    hook_dy: int,
+    hook_offset_x: float,
+    hook_scale: float,
+    hook_box_width: float,
+    plan: dict,
+    tmp: str,
+) -> None:
+    """Compose face-anchored crop runs, full-screen video B-roll and captions."""
+    import render_subtitles as rs
+
+    default_zoom = float(rs.MONO_FACE_ZOOM)
+    total_frames = max(1, int(round(duration * out_fps)))
+    runs = _montage_zoom_runs(duration, out_fps, plan.get("zooms", []))
+    broll = _montage_broll_items(plan, duration)
+    sfx = _montage_sfx_items(plan, duration)
+    broll_input_start = 1
+    sfx_input_start = broll_input_start + len(broll)
+    caption_input_start = sfx_input_start + len(sfx)
+    caption_graph, caption_inputs, _caption_map, _unused_clean = _caption_stage(
+        tmp,
+        duration=duration,
+        out_w=out_w,
+        out_h=out_h,
+        style=style,
+        font_path=font_path,
+        fonts_dir=fonts_dir,
+        blocks=blocks,
+        hook_text=hook_text,
+        hook_duration=hook_duration,
+        hook_style=hook_style,
+        layout_mode="normal",
+        want_clean=False,
+        caption_dy=caption_dy,
+        hook_dy=hook_dy,
+        hook_scale=hook_scale,
+        hook_offset_x=hook_offset_x,
+        hook_box_width=hook_box_width,
+        input_index_start=caption_input_start,
+    )
+
+    extra_inputs: list[str] = []
+    for item in broll:
+        # No stream loop: every B-roll starts at its own first frame.
+        extra_inputs.extend(["-i", item["path"]])
+    for item in sfx:
+        extra_inputs.extend(["-i", item["path"]])
+    extra_inputs.extend(caption_inputs)
+
+    graph: list[str] = [
+        f"[0:v]setpts=PTS-STARTPTS,fps={out_fps:.6f},trim=end_frame={total_frames},setpts=PTS-STARTPTS[base]",
+        f"[base]split={len(runs)}" + "".join(f"[run{i}]" for i in range(len(runs))),
+    ]
+    for i, (start_frame, end_frame, factor) in enumerate(runs):
+        run_duration = (end_frame - start_frame) / out_fps
+        run_start = start_frame / out_fps
+        crop_zoom = default_zoom * factor
+        x0, y0, w0, h0 = track_crop_at_output_frame(
+            src_w, src_h, out_w, out_h, cx_smooth, cy_smooth, zoom_smooth,
+            crop_zoom, rs.MONO_EYE_Y_IN_FRAME,
+            output_idx=start_frame, out_fps=out_fps, track_is_output=True, fps_src=fps_src,
+        )
+        cmd_path = os.path.join(tmp, f"montage-crop-{i}.txt")
+        Path(cmd_path).write_text(
+            build_sendcmd(
+                run_duration, src_w, src_h, out_w, out_h, cx_smooth, cy_smooth,
+                zoom_smooth, fps_src, crop_zoom, rs.MONO_EYE_Y_IN_FRAME,
+                track_offset=run_start, lock_w=w0, lock_h=h0, out_fps=out_fps,
+                track_is_output=True, clip_start=start,
+            ),
+            encoding="utf-8",
+        )
+        graph.append(
+            f"[run{i}]trim=start_frame={start_frame}:end_frame={end_frame},setpts=PTS-STARTPTS,"
+            f"sendcmd=f='{_filter_path(cmd_path)}',crop={w0}:{h0}:{x0}:{y0},"
+            f"scale={out_w}:{out_h}:flags=lanczos,setsar=1,format=yuv420p[mrun{i}]"
+        )
+    graph.append("".join(f"[mrun{i}]" for i in range(len(runs))) + f"concat=n={len(runs)}:v=1:a=0[mjoined]")
+
+    source = "mjoined"
+    for idx, item in enumerate(broll):
+        insert_duration = item["end"] - item["start"]
+        graph.append(
+            f"[{broll_input_start + idx}:v]trim=start=0:duration={insert_duration:.3f},"
+            f"setpts=PTS-STARTPTS+{item['start']:.3f}/TB,"
+            f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={out_w}:{out_h},setsar=1,format=yuv420p[br{idx}]"
+        )
+        out_label = f"moverlay{idx}"
+        graph.append(
+            f"[{source}][br{idx}]overlay=0:0:eof_action=pass:format=auto:"
+            f"enable='between(t,{item['start']:.3f},{item['end']:.3f})'[{out_label}]"
+        )
+        source = out_label
+
+    progress_h = 8 if str(plan.get("tier") or "") == "paid" else 6
+    graph.append(
+        f"[{source}]drawbox=x=0:y=0:w='iw*min(1,t/{max(duration, 0.01):.6f})':"
+        f"h={progress_h}:color=0xF7C948:t=fill[mprogress]"
+    )
+    if clean_output:
+        graph.append("[mprogress]split=2[pre][cleanout]")
+    else:
+        graph.append("[mprogress]null[pre]")
+    graph.append(caption_graph)
+
+    audio_map = "0:a:0?"
+    clean_audio_map = "0:a:0?"
+    if sfx:
+        audio_labels = ["[voice]"]
+        graph.append("[0:a:0]aresample=48000[voice]")
+        for idx, item in enumerate(sfx):
+            delay_ms = max(0, int(round(item["start"] * 1000)))
+            gain = 10 ** (item["gain_db"] / 20.0)
+            label = f"sfx{idx}"
+            graph.append(
+                f"[{sfx_input_start + idx}:a]volume={gain:.6f},adelay={delay_ms}|{delay_ms},aresample=48000[{label}]"
+            )
+            audio_labels.append(f"[{label}]")
+        mixed = "".join(audio_labels) + f"amix=inputs={len(audio_labels)}:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[mix]"
+        graph.append(mixed)
+        if clean_output:
+            graph.append("[mix]asplit=2[aout][aclean]")
+            audio_map, clean_audio_map = "[aout]", "[aclean]"
+        else:
+            audio_map = "[mix]"
+
+    fps_arg = f"{out_fps:.3f}".rstrip("0").rstrip(".")
+    cmd = [
+        "ffmpeg", "-y", "-nostdin", "-hide_banner",
+        "-ss", f"{max(0.0, start):.6f}", "-t", f"{duration:.6f}", "-accurate_seek", "-i", video_path,
+        *extra_inputs,
+        "-filter_complex", ";".join(graph),
+        "-frames:v", str(total_frames), "-map", "[vout]", "-map", audio_map, *_output_codec_args(fps_arg), output_path,
+    ]
+    if clean_output:
+        cmd.extend([
+            "-frames:v", str(total_frames), "-map", "[cleanout]", "-map", clean_audio_map,
+            *_output_codec_args(fps_arg), clean_output,
+        ])
+    print(f"[MONTAGE] runs={len(runs)} broll={len(broll)} sfx={len(sfx)}", flush=True)
+    _run_ffmpeg(cmd, "montage-timeline")
 
 
 def render_talk_pass2(
@@ -1703,6 +2051,7 @@ def render_talk_pass2(
     hook_offset_x: float = 0.0,
     hook_scale: float = 1.0,
     hook_box_width: float = 0.0,
+    montage_plan: dict | None = None,
 ) -> dict[str, Any]:
     import render_subtitles as rs
 
@@ -1734,7 +2083,47 @@ def render_talk_pass2(
     with tempfile.TemporaryDirectory(prefix="ffburn-", dir=work) as tmp:
         default_zoom = float(rs.MONO_FACE_ZOOM)
 
-        if effective_mode not in ("split_vertical", "visio_split") or all(not v for _a, _b, v in runs):
+        montage_enabled = (
+            isinstance(montage_plan, dict)
+            and montage_plan.get("enabled") is True
+            and clip_format == "9:16"
+        )
+        montage_mono = montage_enabled and (
+            effective_mode not in ("split_vertical", "visio_split")
+            or all(not v for _a, _b, v in runs)
+        )
+        if montage_mono:
+            _encode_montage_timeline(
+                video_path=video_path,
+                start=start,
+                duration=duration,
+                output_path=output_path,
+                clean_output=clean_output,
+                blocks=blocks,
+                style=style,
+                font_path=font_path,
+                fonts_dir=fonts_dir,
+                out_w=cw,
+                out_h=ch,
+                out_fps=out_fps,
+                src_w=src_w,
+                src_h=src_h,
+                fps_src=fps_src,
+                cx_smooth=cx_smooth,
+                cy_smooth=cy_smooth,
+                zoom_smooth=zoom_smooth,
+                hook_text=hook_text,
+                hook_duration=hook_duration,
+                hook_style=hook_style,
+                caption_dy=caption_dy,
+                hook_dy=hook_dy,
+                hook_offset_x=hook_offset_x,
+                hook_scale=hook_scale,
+                hook_box_width=hook_box_width,
+                plan=montage_plan,
+                tmp=tmp,
+            )
+        elif effective_mode not in ("split_vertical", "visio_split") or all(not v for _a, _b, v in runs):
             cap_f, extra, map_v, clean_map = _caption_stage(
                 tmp,
                 duration=duration,
@@ -1870,6 +2259,7 @@ def render_talk_pass2(
                 hook_scale=hook_scale,
                 hook_box_width=hook_box_width,
                 tmp=tmp,
+                montage_plan=montage_plan if montage_enabled else None,
             )
             # The former per-run MP4/copy-concat path is deliberately kept
             # below only as an emergency rollback reference. This return makes
@@ -1882,6 +2272,7 @@ def render_talk_pass2(
                 "split_frames": split_frames,
                 "total_frames": total_frames,
                 "split_ratio": split_frames / total_frames,
+                "montage_applied": montage_enabled,
             }
             parts: list[str] = []
             clean_parts: list[str] = []
@@ -2119,6 +2510,7 @@ def render_talk_pass2(
         "split_frames": split_frames,
         "total_frames": total_frames,
         "split_ratio": split_frames / total_frames,
+        "montage_applied": montage_enabled,
     }
 
 

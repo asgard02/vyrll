@@ -8269,6 +8269,12 @@ def main():
         help="Écrit aussi un MP4 croppé sans sous-titres (même cadrage)",
     )
     parser.add_argument(
+        "--montage-plan",
+        type=str,
+        default=None,
+        help="Plan JSON optionnel de montage automatique (opt-in serveur)",
+    )
+    parser.add_argument(
         "--base-video",
         action="store_true",
         help="Overlay sous-titres sur une vidéo déjà formatée (pas de smart-crop)",
@@ -8424,6 +8430,18 @@ def main():
 
     with open(args.transcription_path, "r", encoding="utf-8") as f:
         transcription = json.load(f)
+
+    # The plan is deliberately optional: an invalid or unavailable plan must
+    # never prevent the established subtitle renderer from producing a clip.
+    montage_plan = None
+    if getattr(args, "montage_plan", None):
+        try:
+            with open(args.montage_plan, "r", encoding="utf-8") as f:
+                candidate = json.load(f)
+            if isinstance(candidate, dict) and candidate.get("enabled") is True:
+                montage_plan = candidate
+        except (OSError, ValueError, TypeError) as err:
+            print(f"[MONTAGE] plan ignored: {err}", flush=True)
 
     blocks = _load_blocks_for_clip(
         transcription, args.start, args.end, args.style, args.video_path
@@ -8899,6 +8917,7 @@ def main():
                 hook_offset_x=float(getattr(args, "hook_offset_x", 0) or 0),
                 hook_scale=float(getattr(args, "hook_scale", 1) or 1),
                 hook_box_width=float(getattr(args, "hook_box_width", 0) or 0),
+                montage_plan=montage_plan,
             )
             print(
                 f"[TIMING] pass2 (render+ffmpeg) {time.monotonic() - t_pass1_end:.1f}s | "

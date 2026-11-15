@@ -71,6 +71,18 @@ import { placeSubtitleWords, subsTimingLine } from "./subs-timing.js";
 import { planWorkerWake, renderStartLine } from "./render-start.js";
 import { shouldUseSmartCrop } from "./smart-crop-policy.js";
 import {
+  MONTAGE_AUTO_VERSION,
+  buildDeterministicMontagePlan,
+  montageAutoGloballyEnabled,
+  normalizeMontageAuto,
+  sanitizeMontageModelPlan,
+} from "./montage-auto.js";
+import {
+  createPrimaryMontageMediaService,
+  montageCreditForAsset,
+} from "./montage-media.js";
+import { createCoverrMontageService } from "./montage-coverr.js";
+import {
   fitHookSpan,
   formatDiagSpan,
   formatRawSpanList,
@@ -1237,6 +1249,7 @@ const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID;
 const R2_SECRET_ACCESS_KEY = process.env.R2_SECRET_ACCESS_KEY;
 const R2_BUCKET_NAME = process.env.R2_BUCKET_NAME;
 const R2_PUBLIC_URL = process.env.R2_PUBLIC_URL?.replace(/\/$/, "");
+const R2_MONTAGE_CACHE_BUCKET = String(process.env.R2_MONTAGE_CACHE_BUCKET || "").trim();
 
 const r2Client =
   R2_ACCOUNT_ID && R2_ACCESS_KEY_ID && R2_SECRET_ACCESS_KEY
@@ -6794,6 +6807,7 @@ async function renderClipWithSubtitles(
   const scriptDir = path.join(__dirname);
   const pythonScript = path.join(scriptDir, "render_subtitles.py");
   const transcriptionPath = path.join(path.dirname(outputPath), `transcription-${path.basename(outputPath, ".mp4")}.json`);
+  const montagePlanPath = path.join(path.dirname(outputPath), `montage-${path.basename(outputPath, ".mp4")}.json`);
 
   if (!existsSync(pythonScript)) {
     throw new Error("render_subtitles.py introuvable");
@@ -6855,6 +6869,10 @@ async function renderClipWithSubtitles(
 
   try {
     await fs.writeFile(transcriptionPath, JSON.stringify(transcriptionForRender), "utf8");
+    const montagePlan = opts.montageAuto?.enabled === true ? opts.montageAuto : null;
+    if (montagePlan) {
+      await fs.writeFile(montagePlanPath, JSON.stringify(montagePlan), "utf8");
+    }
 
     const { spawn } = await import("child_process");
     const args = [
@@ -6869,6 +6887,7 @@ async function renderClipWithSubtitles(
       "--format",
       format,
     ];
+    if (montagePlan) args.push("--montage-plan", montagePlanPath);
     // Stream/gaming: chemin isolé — jamais --smart-crop ni --split-vertical.
     if (streamStack && (format === "9:16" || format === "1:1" || format === "16:9")) {
       args.push("--stream-stack");
@@ -7082,6 +7101,7 @@ async function renderClipWithSubtitles(
     });
     return layoutMeta;
   } finally {
+    await fs.unlink(montagePlanPath).catch(() => {});
     if (tmpExtract) await fs.unlink(tmpExtract).catch(() => {});
     if (
       proxyForRender &&
@@ -8128,6 +8148,253 @@ async function getJsonFromR2(storagePath) {
   }
 }
 
+const montageMemoryCache = new Map();
+
+async function getMontageCacheJson(storagePath) {
+  if (!R2_MONTAGE_CACHE_BUCKET || !r2Client) {
+    return montageMemoryCache.get(storagePath) || null;
+  }
+  try {
+    const out = await r2Client.send(new GetObjectCommand({
+      Bucket: R2_MONTAGE_CACHE_BUCKET,
+      Key: storagePath,
+    }));
+    if (!out.Body) return null;
+    return JSON.parse(await out.Body.transformToString());
+  } catch (err) {
+    if (err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) return null;
+    throw err;
+  }
+}
+
+async function putMontageCacheJson(storagePath, value) {
+  if (!R2_MONTAGE_CACHE_BUCKET || !r2Client) {
+    montageMemoryCache.set(storagePath, value);
+    return storagePath;
+  }
+  const body = Buffer.from(JSON.stringify(value), "utf8");
+  await r2Client.send(new PutObjectCommand({
+    Bucket: R2_MONTAGE_CACHE_BUCKET,
+    Key: storagePath,
+    Body: body,
+    ContentLength: body.length,
+    ContentType: "application/json",
+  }));
+  return storagePath;
+}
+
+const primaryMontageMedia = createPrimaryMontageMediaService({
+  runCommand,
+  createVisionCompletion: async (params) => {
+    if (!groq) throw new Error("MONTAGE_VISION_UNAVAILABLE");
+    return groq.chat.completions.create(params);
+  },
+  cacheGet: getMontageCacheJson,
+  cachePut: putMontageCacheJson,
+});
+
+const coverrMontageMedia = createCoverrMontageService({
+  cacheGet: getMontageCacheJson,
+  cachePut: putMontageCacheJson,
+});
+
+function montageWordsForPrompt(transcription, start, end) {
+  const words = Array.isArray(transcription?.words) ? transcription.words : [];
+  return words
+    .filter((word) => Number(word?.end) > start && Number(word?.start) < end)
+    .map((word) => `[${Math.max(0, Number(word.start) - start).toFixed(2)}] ${String(word.word || word.text || "").trim()}`)
+    .join(" ")
+    .slice(0, 9_000);
+}
+
+async function enrichMontagePlanWithModel(plan, transcription, start, end) {
+  if (!groq) return plan;
+  const context = montageWordsForPrompt(transcription, start, end);
+  if (!context) return plan;
+  try {
+    const response = await groqChatCreate({
+      messages: [
+        {
+          role: "system",
+          content:
+            "Return JSON only. Create a truthful short-video edit plan from the supplied transcript. " +
+            "hook is 3-8 words in the transcript language and must not add facts. " +
+            "Divide the whole clip into contiguous semantic chapters. For only the chapters that have a clearly illustrable scene, add one broll entry: " +
+            "{chapter_start,chapter_end,intent,scene_query,start,end,relevance,sensitive}. " +
+            "scene_query is 2-6 concrete English words describing visible subjects and actions, not an abstract topic. " +
+            "An insert lasts 2-4 seconds, starts after clip second 2, ends before the final 1.5 seconds, and never crosses chapter_end. " +
+            "Use at most four entries per 30 seconds in dynamic mode or two in light mode, but zero is correct when relevance is uncertain. " +
+            "Mark sensitive for scams, drugs, illness, violence, politics, war or similar negative contexts. relevance is 0-1.",
+        },
+        { role: "user", content: `Clip duration: ${(end - start).toFixed(2)} seconds\nIntensity: ${plan.intensity}\nTimed words:\n${context}` },
+      ],
+      response_format: { type: "json_object" },
+      temperature: 0,
+      max_completion_tokens: 700,
+    });
+    const raw = JSON.parse(String(response.choices?.[0]?.message?.content || "{}"));
+    const model = sanitizeMontageModelPlan(raw, plan.duration, plan.intensity);
+    // Do not burn a generated claim if it introduces a word not present in
+    // the selected passage. This deliberately conservative check falls back
+    // to the pre-existing hook instead of gambling on clickbait.
+    const sourceTerms = new Set(
+      context.toLocaleLowerCase("fr-FR").match(/[\p{L}\p{N}%]+/gu) || []
+    );
+    const hookTerms = String(model.hook || "").toLocaleLowerCase("fr-FR").match(/[\p{L}\p{N}%]+/gu) || [];
+    if (hookTerms.some((term) => !sourceTerms.has(term))) model.hook = null;
+    return { ...plan, hook: model.hook, keywords: model.keywords, broll: model.broll };
+  } catch (err) {
+    console.warn(`[montage] model plan skipped: ${err?.message || err}`);
+    return plan;
+  }
+}
+
+function planMontageSfx(plan, transcription, clipStart) {
+  const base = path.join(__dirname, "assets", "sfx");
+  const candidates = [
+    ["whoosh-01.wav", "whoosh"], ["pop-01.wav", "pop"], ["ding-01.wav", "ding"], ["riser-01.wav", "riser"],
+  ];
+  const words = Array.isArray(transcription?.words)
+    ? transcription.words
+        .map((word) => ({
+          start: Number(word?.start) - Number(clipStart),
+          end: Number(word?.end) - Number(clipStart),
+        }))
+        .filter((word) => Number.isFinite(word.start) && Number.isFinite(word.end))
+    : [];
+  const isVoiceActive = (at, span = 0.20) => words.some(
+    (word) => word.start < at + span && word.end > at - 0.04
+  );
+  const events = [];
+  for (const [index, zoom] of plan.zooms.entries()) {
+    if (events.length >= (plan.intensity === "dynamic" ? 3 : 2)) break;
+    const choice = candidates[index % candidates.length];
+    let at = null;
+    // A sound never lands under speech: use a short natural gap after the
+    // visual cue, otherwise skip it rather than competing with the voice.
+    for (let offset = 0.14; offset <= 0.92; offset += 0.08) {
+      const candidate = Math.max(0, Number(zoom.end || zoom.start) + offset);
+      if (!isVoiceActive(candidate)) {
+        at = candidate;
+        break;
+      }
+    }
+    if (at == null) continue;
+    if (events.some((event) => at - event.start < 2)) continue;
+    const localPath = path.join(base, choice[0]);
+    if (existsSync(localPath)) events.push({ id: choice[0], type: choice[1], start: at, gain_db: -15, local_path: localPath });
+  }
+  return events;
+}
+
+async function prepareMontageAutoForClip({ job, clip, transcription, clipIdx, workDir }) {
+  const settings = normalizeMontageAuto(job?.montage_auto, true);
+  if (!settings.enabled || !montageAutoGloballyEnabled()) return null;
+  let plan = {
+    ...buildDeterministicMontagePlan({ transcription, start: clip.start, end: clip.end, intensity: settings.intensity }),
+    tier: resolvePlanTier(job?.plan),
+  };
+  plan = await enrichMontagePlanWithModel(plan, transcription, clip.start, clip.end);
+  const resolved = [];
+  for (const [n, requested] of plan.broll.entries()) {
+    const insertDuration = Number(requested.end) - Number(requested.start);
+    const primary = await primaryMontageMedia.choose({
+      query: requested.scene_query || requested.keyword,
+      intent: requested.intent,
+      sensitive: requested.sensitive === true,
+      insertDuration,
+      workDir,
+      slotId: `${clipIdx}-${n}`,
+    });
+    let asset = primary.asset;
+    let coverrSelected = false;
+    if (!asset && primary.allowCoverr) {
+      const fallback = await coverrMontageMedia.choose({
+        query: requested.scene_query || requested.keyword,
+        intent: requested.intent,
+        sensitive: requested.sensitive === true,
+        insertDuration,
+      });
+      asset = fallback.asset;
+      coverrSelected = Boolean(asset);
+    }
+    if (!asset) continue;
+    try {
+      const localPath = path.join(workDir, `montage-${clipIdx}-${n}.mp4`);
+      await primaryMontageMedia.download(asset, localPath);
+      if (coverrSelected) await coverrMontageMedia.trackSelected(asset);
+      const credit = montageCreditForAsset(asset);
+      resolved.push({
+        ...requested,
+        relevance: Math.min(Number(requested.relevance) || 0, Number(asset.relevance) || 0),
+        mode: "full",
+        asset: {
+          provider: asset.provider,
+          id: asset.id,
+          kind: "video",
+          width: asset.width,
+          height: asset.height,
+          page_url: credit.page_url,
+          author: credit.author,
+          author_profile_url: credit.author_profile_url,
+          credit_text: credit.credit_text,
+        },
+        local_path: localPath,
+      });
+    } catch (err) {
+      if (coverrSelected) await coverrMontageMedia.releaseUnselected(asset);
+      console.warn(`[montage-media] skipped ${requested.keyword}:`, err?.message || err);
+    }
+  }
+  plan = { ...plan, broll: resolved, sfx: planMontageSfx(plan, transcription, clip.start) };
+  return plan;
+}
+
+function publicMontagePlan(plan) {
+  if (!plan) return null;
+  return {
+    version: MONTAGE_AUTO_VERSION,
+    intensity: plan.intensity,
+    hook: plan.hook || null,
+    keywords: plan.keywords || [],
+    zooms: plan.zooms || [],
+    sfx: (plan.sfx || []).map(({ id, type, start, gain_db }) => ({ id, type, start, gain_db })),
+    broll: (plan.broll || []).map(({
+      keyword,
+      scene_query,
+      intent,
+      sensitive,
+      chapter_start,
+      chapter_end,
+      start,
+      end,
+      relevance,
+      mode,
+      asset,
+    }) => ({
+      keyword,
+      scene_query,
+      intent,
+      sensitive: sensitive === true,
+      chapter_start,
+      chapter_end,
+      start,
+      end,
+      relevance,
+      mode,
+      asset: asset ? {
+        provider: asset.provider,
+        id: asset.id,
+        kind: "video",
+        page_url: asset.page_url,
+        author: asset.author,
+        author_profile_url: asset.author_profile_url,
+        credit_text: asset.credit_text,
+      } : undefined,
+    })),
+  };
+}
+
 /**
  * Clé R2 pour cache Whisper (qualité identique — même JSON).
  * Auto URL YT → yt:{id} ; autre URL → url:{sha256} ; upload → upload:{id}.
@@ -8380,6 +8647,7 @@ function jobPayloadFromRecord(job) {
     render_started_at: Number.isFinite(Number(job.render_started_at))
       ? Number(job.render_started_at)
       : null,
+    montage_auto: normalizeMontageAuto(job.montage_auto, true),
   };
 }
 
@@ -8416,6 +8684,7 @@ function hydrateJobFromPayload(jobId, payload = {}) {
     render_started_at: Number.isFinite(Number(p.render_started_at))
       ? Number(p.render_started_at)
       : null,
+    montage_auto: normalizeMontageAuto(p.montage_auto, true),
     status: "pending",
     progress: 0,
     error: null,
@@ -8862,6 +9131,7 @@ async function loadChosenMoments(job) {
   const pipeline = normalizePipeline(data?.pipeline);
   job.pipelineState = pipeline;
   job.moments_choisis = pipeline.moments_choisis || [];
+  job.montage_auto = normalizeMontageAuto(pipeline.montage_auto, true);
   return pipeline;
 }
 
@@ -9771,6 +10041,8 @@ async function processLongAutoJob(ctx) {
         const outPath = path.join(clipsDir, `clip-${clipIdx}.mp4`);
         const renderQuality = resolveRenderQuality(planTier, format);
         let modeMeta = { render_mode: "normal", split_confidence: null, face_positions_path: null };
+        let montagePlan = null;
+        let effectiveHook = clip.hook;
         let talkFormat = "other";
         if (!isStreamFamily) {
           try {
@@ -9822,6 +10094,14 @@ async function processLongAutoJob(ctx) {
             );
           }
           setClipBudgetStep("extract");
+          montagePlan = await prepareMontageAutoForClip({
+            job,
+            clip,
+            transcription: pass2,
+            clipIdx,
+            workDir: clipsDir,
+          });
+          effectiveHook = montagePlan?.hook || clip.hook;
           layoutMeta = await renderClipWithSubtitles(
             videoPath,
             start,
@@ -9836,7 +10116,7 @@ async function processLongAutoJob(ctx) {
             modeMeta.face_positions_path,
             talkFormat,
             null,
-            clip.hook,
+            effectiveHook,
             {
               accurateAvSeek: true,
               streamStack: lineOpts.streamStack,
@@ -9846,6 +10126,7 @@ async function processLongAutoJob(ctx) {
               subtitleLang: lineOpts.subtitleLang,
               subtitleJobId: lineOpts.subtitleJobId,
               clipIndex: lineOpts.clipIndex,
+              montageAuto: montagePlan,
             }
           );
           if (layoutMeta?.effective_mode === "normal") {
@@ -9857,10 +10138,12 @@ async function processLongAutoJob(ctx) {
           } else if (layoutMeta?.effective_mode === "stream_stack") {
             modeMeta = { ...modeMeta, render_mode: "stream_stack" };
           }
+          if (montagePlan && layoutMeta?.montage_applied !== true) montagePlan = null;
         } catch (pyErr) {
           throwIfWindowDead();
           console.warn(`[long-auto] render fallback clip ${i}:`, pyErr?.message);
           modeMeta = { render_mode: "normal", split_confidence: null, face_positions_path: null };
+          montagePlan = null;
           try {
             const fallbackMeta = await fallbackClipWithSubtitles({
               videoPath,
@@ -9871,7 +10154,7 @@ async function processLongAutoJob(ctx) {
               planTier: lineOpts.planTier,
               transcription: pass2,
               style: windowCtx.style,
-              hook: clip.hook,
+              hook: effectiveHook,
               cleanPath: null,
               jobId,
               clipIdx,
@@ -9916,9 +10199,11 @@ async function processLongAutoJob(ctx) {
           score_viral,
           render_mode: modeMeta.render_mode,
           split_confidence: modeMeta.split_confidence,
+          ...(montagePlan ? { montage_auto: publicMontagePlan(montagePlan) } : {}),
           layout: defaultEditorLayout(modeMeta.render_mode, format),
           output_format: format === "1:1" || format === "16:9" ? format : "9:16",
           ...textFields,
+          hook: effectiveHook || null,
           ...sourceMeta,
           source_abs_start: Number(win.sourceStart.toFixed(3)),
           source_abs_end: Number(win.sourceEnd.toFixed(3)),
@@ -11365,6 +11650,8 @@ async function processJobInner(jobId, ctl = {}) {
         let modeMeta = { render_mode: "normal", split_confidence: null, face_positions_path: null };
         let hasCleanBase = false;
         let subtitleLines = null;
+        let montagePlan = null;
+        let effectiveHook = clip.hook;
 
         try {
           const willExtract =
@@ -11425,6 +11712,14 @@ async function processJobInner(jobId, ctl = {}) {
             ingest: clipIdx === 0,
           });
           const renderStart = Date.now();
+          montagePlan = await prepareMontageAutoForClip({
+            job,
+            clip,
+            transcription,
+            clipIdx,
+            workDir: clipsDir,
+          });
+          effectiveHook = montagePlan?.hook || clip.hook;
           const layoutMeta = await renderClipWithSubtitles(
             videoPath,
             start,
@@ -11439,7 +11734,7 @@ async function processJobInner(jobId, ctl = {}) {
             modeMeta.face_positions_path,
             talkFormat,
             cleanPath,
-            clip.hook,
+            effectiveHook,
             {
               accurateAvSeek: useSegmentDownload,
               preExtractClip: !useSegmentDownload && Number(dur) >= PRE_EXTRACT_SOURCE_SEC,
@@ -11451,9 +11746,11 @@ async function processJobInner(jobId, ctl = {}) {
               subtitleLang: subtitleLanguage,
               subtitleJobId: job.frontend_job_id,
               clipIndex: clipIdx,
+              montageAuto: montagePlan,
             }
           );
           subtitleLines = layoutMeta?.subtitle_lines || null;
+          if (montagePlan && layoutMeta?.montage_applied !== true) montagePlan = null;
           // Badge UI = rendu réel. Gate peut ouvrir split puis hybrid → 0 frame split.
           if (
             (modeMeta.render_mode === "split_vertical" ||
@@ -11500,6 +11797,7 @@ async function processJobInner(jobId, ctl = {}) {
           });
           console.warn("Rendu échoué, fallback cut + reburn sous-titres:", pyErr.message);
           modeMeta = { render_mode: "normal", split_confidence: null, face_positions_path: null };
+          montagePlan = null;
           try {
             const fallbackMeta = await fallbackClipWithSubtitles({
               videoPath,
@@ -11510,7 +11808,7 @@ async function processJobInner(jobId, ctl = {}) {
               planTier,
               transcription,
               style,
-              hook: clip.hook,
+              hook: effectiveHook,
               cleanPath,
               jobId,
               clipIdx,
@@ -11577,9 +11875,11 @@ async function processJobInner(jobId, ctl = {}) {
           score_viral,
           render_mode: modeMeta.render_mode,
           split_confidence: modeMeta.split_confidence,
+          ...(montagePlan ? { montage_auto: publicMontagePlan(montagePlan) } : {}),
           layout: defaultEditorLayout(modeMeta.render_mode, format),
           output_format: format === "1:1" || format === "16:9" ? format : "9:16",
           ...textFields,
+          hook: effectiveHook || null,
           ...sourceMeta,
           ...(subtitleLines ? { subtitle_lines: subtitleLines } : {}),
         };
@@ -11604,9 +11904,13 @@ async function processJobInner(jobId, ctl = {}) {
         const span = Number(clip?.end) - Number(clip?.start);
         return Number.isFinite(span) ? Math.max(max, span) : max;
       }, 0);
-      const renderLimit = longestClipSec > 60 ? 1 : RENDER_CONCURRENCY;
+      const montageAutoActive =
+        montageAutoGloballyEnabled() && normalizeMontageAuto(job.montage_auto, true).enabled;
+      // A B-roll graph holds extra decoded inputs and is intentionally kept
+      // serial on the 8 GB Railway instance in V1.
+      const renderLimit = montageAutoActive || longestClipSec > 60 ? 1 : RENDER_CONCURRENCY;
       console.log(
-        `[render-limit] job=${jobId} limit=${renderLimit} concurrency=${RENDER_CONCURRENCY} longest_s=${longestClipSec.toFixed(1)}`
+        `[render-limit] job=${jobId} limit=${renderLimit} concurrency=${RENDER_CONCURRENCY} longest_s=${longestClipSec.toFixed(1)} montage=${montageAutoActive ? "on" : "off"}`
       );
       if (!clipsForRender.length) {
         setError("PROCESSING_FAILED");
