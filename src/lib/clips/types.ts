@@ -12,6 +12,37 @@ export type ClipTextSegment = {
   text: string;
 };
 
+/** Persisted, non-sensitive provenance of the opt-in automatic edit. */
+export type ClipMontageAuto = {
+  version: number;
+  intensity: "light" | "dynamic";
+  hook?: string | null;
+  keywords?: string[];
+  zooms?: Array<{ type: string; start: number; end: number; factor: number }>;
+  sfx?: Array<{ id: string; type: string; start: number; gain_db: number }>;
+  broll?: Array<{
+    keyword: string;
+    scene_query?: string;
+    intent?: string;
+    sensitive?: boolean;
+    chapter_start?: number;
+    chapter_end?: number;
+    start: number;
+    end: number;
+    relevance: number;
+    mode: "full";
+    asset?: {
+      provider?: "pexels" | "pixabay" | "coverr";
+      id?: string;
+      kind?: "video";
+      page_url?: string;
+      author?: string;
+      author_profile_url?: string;
+      credit_text?: string;
+    };
+  }>;
+};
+
 /** Clip as returned by GET /api/clips/[jobId] (camelCase). */
 export type ClipItem = {
   /** Index in clip_jobs.clips JSONB (stable; not display order). */
@@ -43,6 +74,7 @@ export type ClipItem = {
   start?: number;
   end?: number;
   hook?: string | null;
+  montageAuto?: ClipMontageAuto | null;
   reason?: string | null;
   type?: string | null;
   text?: string | null;
@@ -93,6 +125,7 @@ export type StoredClipRow = {
   source_abs_start?: number;
   source_abs_end?: number;
   hook?: string | null;
+  montage_auto?: ClipMontageAuto | null;
   reason?: string | null;
   type?: string | null;
   text?: string | null;
@@ -265,6 +298,7 @@ export function mapStoredClipToItem(
     start: c?.start != null && Number.isFinite(Number(c.start)) ? Number(c.start) : undefined,
     end: c?.end != null && Number.isFinite(Number(c.end)) ? Number(c.end) : undefined,
     hook: c?.hook != null ? String(c.hook) : null,
+    montageAuto: c?.montage_auto && typeof c.montage_auto === "object" ? c.montage_auto : null,
     reason: c?.reason != null ? String(c.reason) : null,
     type: c?.type != null ? String(c.type) : null,
     text: c?.text != null ? String(c.text) : null,
