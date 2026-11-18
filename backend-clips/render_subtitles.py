@@ -4601,7 +4601,7 @@ def _merge_face_candidates(
     return kept
 
 
-def _detect_faces_mp_raw(frame: np.ndarray) -> list[FaceCand]:
+def _detect_faces_mp_raw(frame: np.ndarray, *, box_candidates: list | None = None) -> list[FaceCand]:
     global _MP_DETECT_ERROR_LOGGED
     detector = _get_mp_face_detector()
     # MediaPipe exige un buffer C-contiguous RGB ; les crops numpy (vues) et le
@@ -4628,6 +4628,10 @@ def _detect_faces_mp_raw(frame: np.ndarray) -> list[FaceCand]:
             det.keypoints, bb_cx, bb_cy, bb_w_n
         )
         raw.append((float(cx), float(cy), float(area), bool(has_eyes)))
+        if box_candidates is not None:
+            # Full-frame layout uses the true box center, not the mono track's
+            # deliberately upper-clamped eye anchor.
+            box_candidates.append((float(bb_cx), float(bb_cy), float(area), bool(has_eyes)))
     return raw
 
 
@@ -4703,6 +4707,7 @@ def detect_all_faces_mp(
     min_horizontal_distance: float = 0.25,
     min_absolute_area: float = 0.005,
     include_haar: bool = True,
+    full_frame_candidates: list | None = None,
 ) -> list[FaceCand]:
     """
     Detect all faces — MediaPipe short-range : passe pleine image + fenêtres
@@ -4720,6 +4725,7 @@ def detect_all_faces_mp(
     """
     h_frame, w_frame = frame.shape[:2]
     raw: list[FaceCand] = []
+    full_frame_raw: list[FaceCand] = []
     global _MP_DETECT_ERROR_LOGGED, _MP_DETECT_BROKEN
 
     def _mark_mp_broken(err: Exception, where: str) -> None:
@@ -4731,7 +4737,10 @@ def detect_all_faces_mp(
 
     if not _MP_DETECT_BROKEN:
         try:
-            raw.extend(_detect_faces_mp_raw(frame))
+            if full_frame_candidates is not None:
+                raw.extend(_detect_faces_mp_raw(frame, box_candidates=full_frame_raw))
+            else:
+                raw.extend(_detect_faces_mp_raw(frame))
         except Exception as err:
             _mark_mp_broken(err, "full-frame")
 
@@ -4745,9 +4754,19 @@ def detect_all_faces_mp(
                 crop = np.ascontiguousarray(crop)
                 span_x = (x1 - x0) / w_frame
                 span_y = (y1 - y0) / h_frame
-                for cx, cy, area, has_eyes in _detect_faces_mp_raw(crop):
+                boxes: list[FaceCand] = []
+                detected = (_detect_faces_mp_raw(crop, box_candidates=boxes)
+                            if full_frame_candidates is not None else _detect_faces_mp_raw(crop))
+                for cx, cy, area, has_eyes in detected:
                     # coordonnées locales à la fenêtre → remap sur la frame entière
                     raw.append((
+                        x0 / w_frame + cx * span_x,
+                        y0 / h_frame + cy * span_y,
+                        area * span_x * span_y,
+                        has_eyes,
+                    ))
+                for cx, cy, area, has_eyes in boxes:
+                    full_frame_raw.append((
                         x0 / w_frame + cx * span_x,
                         y0 / h_frame + cy * span_y,
                         area * span_x * span_y,
@@ -4762,6 +4781,11 @@ def detect_all_faces_mp(
         except Exception:
             pass
 
+    if full_frame_candidates is not None:
+        from full_frame_detection import distinct_full_frame_faces
+        full_frame_candidates.extend(distinct_full_frame_faces(
+            full_frame_raw, min_area_ratio, min_absolute_area, min_horizontal_distance
+        ))
     return _merge_face_candidates(raw, min_area_ratio, min_horizontal_distance, min_absolute_area)
 
 
@@ -6410,6 +6434,7 @@ def analyze_face_count_for_clip(
     sample_source = "none"
     luma_vals: list[float] = []
     raw_face_hist = {"0": 0, "1": 0, "2plus": 0}
+    full_frame_face_samples: list[list] = []
     visio_geom_hits = 0
     visio_seam_hits = 0
 
@@ -6434,18 +6459,21 @@ def analyze_face_count_for_clip(
             pass
         # Preuve : combien de têtes brutes avant les seuils clean (0 = frames mortes
         # ou BlazeFace aveugle ; 2+ = détection OK, gate/clean trop strict).
+        full_frame_faces: list[FaceCand] = []
         try:
-            raw_n = len(
-                detect_all_faces_mp(
-                    frame,
-                    min_area_ratio=0.15,
-                    min_absolute_area=0.0015,
-                    min_horizontal_distance=0.10,
-                    include_haar=False,
-                )
+            raw_faces = detect_all_faces_mp(
+                frame,
+                min_area_ratio=0.15,
+                min_absolute_area=0.0015,
+                min_horizontal_distance=0.10,
+                include_haar=False,
+                full_frame_candidates=full_frame_faces,
             )
         except Exception:
-            raw_n = 0
+            raw_faces = []
+            full_frame_faces = []
+        full_frame_face_samples.append(full_frame_faces)
+        raw_n = len(raw_faces)
         if raw_n <= 0:
             raw_face_hist["0"] += 1
         elif raw_n == 1:
@@ -6568,7 +6596,18 @@ def analyze_face_count_for_clip(
         if float(median_positions[0]["cx"]) > float(median_positions[1]["cx"]):
             median_positions = [median_positions[1], median_positions[0]]
 
+    from full_frame_detection import summarize_stable_faces
+    full_frame_evidence = summarize_stable_faces(full_frame_face_samples)
+    print(
+        f"[FACES] full_frame samples={full_frame_evidence['sample_count']} "
+        f"counts={full_frame_evidence['face_counts']} "
+        f"stable_run={full_frame_evidence['longest_stable_run']} "
+        f"decision={full_frame_evidence['reason']}",
+        file=sys.stderr, flush=True,
+    )
+
     return {
+        "full_frame_evidence": full_frame_evidence,
         "face_count_mode": face_count_mode,
         "confidence": round(max(confidence, loose_confidence), 3),
         "total_sampled": denom,
