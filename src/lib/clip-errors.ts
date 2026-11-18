@@ -43,7 +43,7 @@ export const CLIP_JOB_ERROR_LABELS: Record<string, string> = {
   LOW_SOURCE_QUALITY:
     "La source YouTube récupérée est inférieure à 720p. Choisis une vidéo de meilleure qualité ou importe un fichier HD.",
   YOUTUBE_COOKIES_EXPIRED:
-    "Le téléchargement de la vidéo a échoué. Réessaie dans quelques instants.",
+    "YouTube bloque temporairement l’accès à cette vidéo. Réessaie plus tard ou importe le fichier vidéo.",
   YOUTUBE_RATE_LIMITED:
     "YouTube a temporairement limité les téléchargements. Réessaie dans quelques minutes.",
   TRANSCRIPTION_FAILED: "Erreur de transcription.",
@@ -106,7 +106,7 @@ export function clipJobErrorLabel(
       LOW_SOURCE_QUALITY:
         "The retrieved YouTube source is below 720p. Choose a higher-quality video or upload an HD file.",
       YOUTUBE_COOKIES_EXPIRED:
-        "The video download failed. Please try again in a few moments.",
+        "YouTube is temporarily blocking access to this video. Try again later or upload the video file.",
       YOUTUBE_RATE_LIMITED:
         "YouTube temporarily rate-limited downloads. Try again in a few minutes.",
       TRANSCRIPTION_FAILED: "Transcription error.",

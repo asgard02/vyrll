@@ -76,6 +76,7 @@ import {
 import {
   isYoutubeBotOrAuthFailure,
   youtubeDownloadFailure,
+  longAutoFailureCode,
 } from "./youtube-download-failure.js";
 import { planWorkerWake, renderStartLine } from "./render-start.js";
 import { shouldUseSmartCrop } from "./smart-crop-policy.js";
@@ -9919,6 +9920,11 @@ async function processLongAutoJob(ctx) {
           await awaitCapped(dlPromise);
         }
         clearWall();
+        lastWindowFail = {
+          err: dlErr instanceof Error ? dlErr : new Error(String(dlErr)),
+          stage: "download",
+          clip: clipUrls.length + 1,
+        };
         nextPrefetch = schedulePrefetch();
         console.warn(
           `[long-auto] window ${i} download failed:`,
@@ -10268,6 +10274,7 @@ async function processLongAutoJob(ctx) {
         const windowErr = winErr instanceof Error ? winErr : new Error(String(winErr));
         lastWindowFail = {
           err: windowErr,
+          stage: "render",
           durSec: windowDurSec,
           elapsedMs: Date.now() - windowStarted,
           clip: windowClip,
@@ -10349,7 +10356,7 @@ async function processLongAutoJob(ctx) {
         `[long-auto] incomplete HD set have=${clipUrls.length} want=${renderTotal} attempts=${attempt}`
       );
       const fail = lastWindowFail?.err;
-      if (!fail?.renderFail?.logged) {
+      if (lastWindowFail?.stage !== "download" && !fail?.renderFail?.logged) {
         logRenderFail({
           jobId,
           clip: lastWindowFail?.clip ?? clipUrls.length + 1,
@@ -10360,7 +10367,8 @@ async function processLongAutoJob(ctx) {
         });
         if (fail?.renderFail) fail.renderFail.logged = true;
       }
-      setError(storedJobError("PROCESSING_FAILED", fail, { force: true }));
+      const failureCode = longAutoFailureCode(fail, lastWindowFail?.stage);
+      setError(storedJobError(failureCode, fail, { force: failureCode === "PROCESSING_FAILED" }));
       return;
     }
     try {

@@ -1413,7 +1413,7 @@
       "INVALID_SEGMENT": "Segment invalide (début trop près de la fin).",
       "DOWNLOAD_FAILED": "Téléchargement impossible.",
       "LOW_SOURCE_QUALITY": "La source YouTube récupérée est inférieure à 720p. Choisis une vidéo de meilleure qualité ou importe un fichier HD.",
-      "YOUTUBE_COOKIES_EXPIRED": "Le téléchargement de la vidéo a échoué. Réessaie dans quelques instants.",
+      "YOUTUBE_COOKIES_EXPIRED": "YouTube bloque temporairement l’accès à cette vidéo. Réessaie plus tard ou importe le fichier vidéo.",
       "YOUTUBE_RATE_LIMITED": "YouTube a temporairement limité les téléchargements. Réessaie dans quelques minutes.",
       "TRANSCRIPTION_FAILED": "Erreur de transcription.",
       "RENDER_FAILED": "Le rendu du clip a échoué (format vidéo non supporté ou flux audio incompatible). Réessaie ou uploade la vidéo dans un autre format.",

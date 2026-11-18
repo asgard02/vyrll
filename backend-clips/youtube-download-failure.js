@@ -12,3 +12,13 @@ export function youtubeDownloadFailure({ bestFallback, floor = 720, lastError, s
   return new Error(`DOWNLOAD_FAILED: ${cause}`);
 }
 
+/** Preserve the failing stage and the actionable reason when a long job ends. */
+export function longAutoFailureCode(error, stage) {
+  if (stage !== "download") return "PROCESSING_FAILED";
+  const message = String(error?.message || error || "");
+  if (/LOW_SOURCE_QUALITY|LOW_SOURCE_HEIGHT/i.test(message)) return "LOW_SOURCE_QUALITY";
+  if (/YOUTUBE_RATE_LIMITED|HTTP Error 429|Too Many Requests/i.test(message)) return "YOUTUBE_RATE_LIMITED";
+  if (/YOUTUBE_AUTH_REQUIRED|YOUTUBE_COOKIES_EXPIRED/i.test(message) || isYoutubeBotOrAuthFailure(message)) return "YOUTUBE_COOKIES_EXPIRED";
+  if (/WINDOW_WALL_TIMEOUT|JOB_WALL_TIMEOUT/i.test(message)) return "BACKEND_TIMEOUT";
+  return "DOWNLOAD_FAILED";
+}
