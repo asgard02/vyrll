@@ -8269,6 +8269,7 @@ def main():
     parser.add_argument("--format", default="9:16", choices=["9:16", "1:1"])
     parser.add_argument("--font", help="Chemin police TTF")
     parser.add_argument("--smart-crop", action="store_true", help="Crop intelligent centré sur le visage (format vertical)")
+    parser.add_argument("--full-frame", action="store_true", help="Vidéo entière centrée sur fond noir en 9:16")
     parser.add_argument(
         "--proxy-path",
         type=str,
@@ -8451,6 +8452,12 @@ def main():
             use_split = bool(args.split_vertical) and not use_visio
         else:
             face_positions = []
+    if args.full_frame and args.format == "9:16":
+        use_split = False
+        use_visio = False
+        args.smart_crop = False
+        args.camera_pipeline_v2 = False
+        args.camera_pipeline_v2_shadow = False
     if args.camera_pipeline_v2 and args.format == "9:16":
         # The server's mode remains an initial hint only. V2 owns the final
         # mono/split/safe_wide decision even when the coarse gate said mono.
@@ -8917,7 +8924,7 @@ def main():
 
     from ffmpeg_burn import resolve_render_engine, render_talk_pass2
 
-    if resolve_render_engine() == "ffmpeg":
+    if args.full_frame or resolve_render_engine() == "ffmpeg":
         try:
             cap.release()
             result = render_talk_pass2(
@@ -8957,6 +8964,7 @@ def main():
                 hook_scale=float(getattr(args, "hook_scale", 1) or 1),
                 hook_box_width=float(getattr(args, "hook_box_width", 0) or 0),
                 montage_plan=montage_plan,
+                full_frame=bool(args.full_frame and args.format == "9:16"),
             )
             print(
                 f"[TIMING] pass2 (render+ffmpeg) {time.monotonic() - t_pass1_end:.1f}s | "

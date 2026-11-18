@@ -2052,6 +2052,7 @@ def render_talk_pass2(
     hook_scale: float = 1.0,
     hook_box_width: float = 0.0,
     montage_plan: dict | None = None,
+    full_frame: bool = False,
 ) -> dict[str, Any]:
     import render_subtitles as rs
 
@@ -2074,7 +2075,7 @@ def render_talk_pass2(
     split_frames = sum(b - a for a, b, is_split in frame_runs if is_split)
     split_sec = split_frames / out_fps
     stacked_mode = "visio_split" if gated_layout == "visio_split" else "split_vertical"
-    effective_mode = stacked_mode if split_frames else "normal"
+    effective_mode = "full_frame" if full_frame and clip_format == "9:16" else (stacked_mode if split_frames else "normal")
     print(
         f"[CLIP-STEP] RENDER pass2 start mode={effective_mode} dur={float(duration):.1f}s runs={len(runs)}",
         flush=True,
@@ -2087,12 +2088,34 @@ def render_talk_pass2(
             isinstance(montage_plan, dict)
             and montage_plan.get("enabled") is True
             and clip_format == "9:16"
+            and effective_mode != "full_frame"
         )
         montage_mono = montage_enabled and (
             effective_mode not in ("split_vertical", "visio_split")
             or all(not v for _a, _b, v in runs)
         )
-        if montage_mono:
+        if effective_mode == "full_frame":
+            cap_f, extra, map_v, clean_map = _caption_stage(
+                tmp, duration=duration, out_w=out_w, out_h=out_h, style=style,
+                font_path=font_path, fonts_dir=fonts_dir, blocks=blocks,
+                hook_text=hook_text, hook_duration=hook_duration, hook_style=hook_style,
+                layout_mode="normal", want_clean=bool(clean_output),
+                caption_dy=caption_dy, hook_dy=hook_dy, hook_scale=hook_scale,
+                hook_offset_x=hook_offset_x, hook_box_width=hook_box_width,
+            )
+            vf = (
+                f"[0:v]setpts=PTS-STARTPTS,fps={out_fps:.3f},"
+                f"scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:"
+                f"force_divisible_by=2:flags=lanczos,"
+                f"pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2:black,"
+                f"setsar=1,format=yuv420p[pre];{cap_f}"
+            )
+            _encode_filter(
+                video_path, start, duration, output_path, vf, map_v,
+                extra_inputs=extra, clean_output=clean_output, clean_map=clean_map,
+                out_fps=out_fps, seek_mode="accurate",
+            )
+        elif montage_mono:
             _encode_montage_timeline(
                 video_path=video_path,
                 start=start,
