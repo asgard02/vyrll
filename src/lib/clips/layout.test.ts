@@ -161,3 +161,25 @@ describe("layout blocks", () => {
     assert.equal(layoutBlocksEqual(blocks, patched), false);
   });
 });
+
+describe("full-frame editor layout", () => {
+  it("round-trips the mode and keeps it when the clip window moves", () => {
+    const layout = layoutFromRenderMode("full_frame", "9:16");
+    assert.equal(layout.mode, "full_frame");
+    const saved = parseEditorLayout(JSON.parse(JSON.stringify(layout)));
+    assert.equal(saved?.mode, "full_frame");
+    const blocks = coveringLayoutBlocks(layout, 10);
+    const moved = remapLayoutBlocksToWindow(blocks, 0, 2, 6, layout);
+    assert.ok(moved.length > 0);
+    assert.ok(moved.every((block) => block.layout.mode === "full_frame"));
+  });
+
+  it("allows a manual crop to replace the automatic layout", () => {
+    const full = layoutFromRenderMode("full_frame", "9:16");
+    const blocks = coveringLayoutBlocks(full, 8);
+    const manual = defaultTalkLayout("9:16");
+    const changed = patchBlockLayout(blocks, 0, manual);
+    assert.equal(changed[0].layout.mode, "talk_crop");
+    assert.equal(blocks[0].layout.mode, "full_frame");
+  });
+});

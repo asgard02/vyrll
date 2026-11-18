@@ -61,3 +61,19 @@ describe("isStackedEditorLayout", () => {
     assert.equal(renderModeFromLayout({ mode: "talk_crop" }, "normal"), "normal");
   });
 });
+
+describe("full-frame recut layouts", () => {
+  it("retains the full-frame mode and allows an explicit manual crop", () => {
+    const full = { mode: "full_frame", format: "9:16" };
+    const saved = normalizeLayoutBlocks(null, full, 8);
+    assert.equal(saved[0].layout.mode, "full_frame");
+    assert.equal(renderModeFromLayout(saved[0].layout, "normal"), "full_frame");
+    assert.equal(renderModeFromLayout(cropA, "full_frame"), "normal");
+    assert.equal(isStackedEditorLayout(full), false);
+    const changed = normalizeLayoutBlocks([
+      { start: 0, end: 4, layout: full },
+      { start: 4, end: 8, layout: cropA },
+    ], full, 8);
+    assert.equal(shouldConcatLayoutBlocks(changed), true);
+  });
+});
