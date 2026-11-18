@@ -6239,6 +6239,9 @@ async function persistClipSourceFile({
 
 function defaultEditorLayout(renderMode, format) {
   const fmt = format === "1:1" || format === "16:9" ? format : "9:16";
+  if (renderMode === "full_frame" && fmt === "9:16") {
+    return { mode: "full_frame", format: fmt };
+  }
   if (renderMode === "stream_stack") {
     return {
       mode: "stream_stack",
@@ -6418,6 +6421,10 @@ function cutStackedWindow(videoPath, startTime, endTime, outputPath, top, bot, o
 }
 
 async function cutLayoutPiece(sourcePath, startTime, endTime, outputPath, layout, dims, planTier) {
+  if (layout?.mode === "full_frame") {
+    await cutCroppedWindow(sourcePath, startTime, endTime, outputPath, fullFrameFilter(dims.outW, dims.outH), planTier);
+    return;
+  }
   if (isStackedEditorLayout(layout)) {
     await cutStackedWindow(
       sourcePath,
@@ -6939,7 +6946,8 @@ async function renderClipWithSubtitles(
         args.push("--stream-layout", opts.streamLayoutPath);
       }
     } else {
-      if (smartCrop && format === "9:16") args.push("--smart-crop");
+      if (renderMode === "full_frame" && format === "9:16") args.push("--full-frame");
+      else if (smartCrop && format === "9:16") args.push("--smart-crop");
       if (renderMode === "visio_split" && facePositionsPath && format === "9:16") {
         args.push("--visio-split", "--face-positions", facePositionsPath);
       } else if (renderMode === "split_vertical" && facePositionsPath && format === "9:16") {
@@ -7097,7 +7105,7 @@ async function renderClipWithSubtitles(
         }
         if (code === 0) {
           const m = `${stdout}\n${stderr}`.match(
-            /\[LAYOUT\]\s+effective_mode=(normal|split_vertical|stream_stack|visio_split)\s+split_frames=(\d+)\/(\d+)\s+ratio=([0-9.]+)/
+            /\[LAYOUT\]\s+effective_mode=(normal|split_vertical|stream_stack|visio_split|full_frame)\s+split_frames=(\d+)\/(\d+)\s+ratio=([0-9.]+)/
           );
           finish(
             resolve,
@@ -7111,7 +7119,9 @@ async function renderClipWithSubtitles(
                 }
               : {
                   effective_mode:
-                    renderMode === "stream_stack"
+                    renderMode === "full_frame"
+                      ? "full_frame"
+                      : renderMode === "stream_stack"
                       ? "stream_stack"
                       : renderMode === "visio_split"
                         ? "visio_split"
@@ -7316,8 +7326,9 @@ async function fallbackClipWithSubtitles({
   subtitleLang,
   storedSubtitleLines,
   subtitleJobId,
+  renderMode = "normal",
 }) {
-  await cutAndReformatNoSubtitles(videoPath, start, end, outPath, format, planTier);
+  await cutAndReformatNoSubtitles(videoPath, start, end, outPath, format, planTier, renderMode);
   let hasCleanBase = false;
   if (cleanPath) {
     try {
@@ -7688,6 +7699,17 @@ async function determineRenderModeForClip(
     );
     return null;
   });
+  const fullFrameEvidence = analysis?.full_frame_evidence;
+  const useFullFrame = isPodcast && fullFrameEvidence?.stable === true;
+  console.log(
+    `[full-frame] clip=${clipIdx} choice=${useFullFrame ? "full_frame" : "existing"} ` +
+    `talk=${talkFormat} samples=${fullFrameEvidence?.sample_count ?? 0} ` +
+    `counts=${JSON.stringify(fullFrameEvidence?.face_counts || [])} ` +
+    `reason=${!isPodcast ? "not_podcast" : fullFrameEvidence?.reason || "analysis_unavailable"}`
+  );
+  if (useFullFrame) {
+    return { render_mode: "full_frame", split_confidence: null, face_positions_path: null };
+  }
   if (!analysis || !Array.isArray(analysis.median_positions)) {
     console.log(
       `[determineRenderModeForClip] clip ${clipIdx} no split (no analysis) analysis=${analysis ? "ok" : "null"} talk=${talkFormat}`
@@ -7852,6 +7874,11 @@ async function determineRenderModeForClip(
   return { render_mode: "split_vertical", split_confidence: confidence, face_positions_path: facePath };
 }
 
+function fullFrameFilter(outW, outH) {
+  return `scale=${outW}:${outH}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,` +
+    `pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1`;
+}
+
 function getScaleFilter(format, outW = 1080, outH = 1920) {
   if (format === "1:1") {
     const side = outW;
@@ -7871,10 +7898,13 @@ function cutAndReformatNoSubtitles(
   endTime,
   outputPath,
   format = "9:16",
-  planTier = "free"
+  planTier = "free",
+  renderMode = "normal"
 ) {
   const quality = resolveRenderQuality(planTier, format);
-  const scaleFilter = getScaleFilter(format, quality.outW, quality.outH);
+  const scaleFilter = renderMode === "full_frame" && format === "9:16"
+    ? fullFrameFilter(quality.outW, quality.outH)
+    : getScaleFilter(format, quality.outW, quality.outH);
   const outAbs = path.resolve(outputPath);
   const dur = endTime - startTime;
   const preset = quality.preset;
@@ -10128,6 +10158,7 @@ async function processLongAutoJob(ctx) {
         );
         throwIfWindowDead();
         let layoutMeta = null;
+        let fullFrameCleanPath = null;
         try {
           if (!isStreamFamily) {
             setClipBudgetStep("faces");
@@ -10141,6 +10172,9 @@ async function processLongAutoJob(ctx) {
               talkFormat,
               faceAnalysisVideo
             );
+          }
+          if (modeMeta.render_mode === "full_frame") {
+            fullFrameCleanPath = path.join(clipsDir, `clip-${clipIdx}-clean.mp4`);
           }
           setClipBudgetStep("extract");
           montagePlan = await prepareMontageAutoForClip({
@@ -10164,7 +10198,7 @@ async function processLongAutoJob(ctx) {
             modeMeta.render_mode,
             modeMeta.face_positions_path,
             talkFormat,
-            null,
+            fullFrameCleanPath,
             effectiveHook,
             {
               accurateAvSeek: true,
@@ -10180,6 +10214,8 @@ async function processLongAutoJob(ctx) {
           );
           if (layoutMeta?.effective_mode === "normal") {
             modeMeta = { ...modeMeta, render_mode: "normal", split_confidence: null };
+          } else if (layoutMeta?.effective_mode === "full_frame") {
+            modeMeta = { ...modeMeta, render_mode: "full_frame", split_confidence: null };
           } else if (layoutMeta?.effective_mode === "visio_split") {
             modeMeta = { ...modeMeta, render_mode: "visio_split" };
           } else if (layoutMeta?.effective_mode === "split_vertical") {
@@ -10191,7 +10227,8 @@ async function processLongAutoJob(ctx) {
         } catch (pyErr) {
           throwIfWindowDead();
           console.warn(`[long-auto] render fallback clip ${i}:`, pyErr?.message);
-          modeMeta = { render_mode: "normal", split_confidence: null, face_positions_path: null };
+          const fallbackMode = modeMeta.render_mode === "full_frame" ? "full_frame" : "normal";
+          modeMeta = { render_mode: fallbackMode, split_confidence: null, face_positions_path: null };
           montagePlan = null;
           try {
             const fallbackMeta = await fallbackClipWithSubtitles({
@@ -10204,7 +10241,8 @@ async function processLongAutoJob(ctx) {
               transcription: pass2,
               style: windowCtx.style,
               hook: effectiveHook,
-              cleanPath: null,
+              cleanPath: fullFrameCleanPath,
+              renderMode: fallbackMode,
               jobId,
               clipIdx,
               hookStyle: lineOpts.hookStyle,
@@ -10228,6 +10266,14 @@ async function processLongAutoJob(ctx) {
         const storagePath = `${jobId}/clip-${clipIdx}.mp4`;
         const publicUrl = await uploadClipFile(outPath, storagePath);
         if (!publicUrl) throw new Error("UPLOAD_FAILED");
+        let cleanUrl = null;
+        if (fullFrameCleanPath && existsSync(fullFrameCleanPath)) {
+          try {
+            cleanUrl = await uploadClipFile(fullFrameCleanPath, `${jobId}/clip-${clipIdx}-clean.mp4`);
+          } catch (cleanErr) {
+            console.warn(`[long-auto] clean upload failed clip ${clipIdx}:`, cleanErr?.message);
+          }
+        }
         const score_viral = normalizeScoreViral(clip.score);
         const textFields = buildClipTextFields(clip, segs2, pass2);
         let sourceMeta = {};
@@ -10243,7 +10289,8 @@ async function processLongAutoJob(ctx) {
         }
         return {
           url: publicUrl,
-          clean_url: null,
+          clean_url: cleanUrl,
+          ...(cleanUrl ? { clean_origin: "render" } : {}),
           index: clipIdx,
           score_viral,
           render_mode: modeMeta.render_mode,
@@ -11686,7 +11733,7 @@ async function processJobInner(jobId, ctl = {}) {
         // Free ne peut pas reburn : pas de -clean.mp4 (économie CPU/R2).
         // Free = 720p ultrafast ; paid = 1080p veryfast (voir resolveRenderQuality).
         const wantCleanBase = planTier === "paid";
-        const cleanPath = wantCleanBase
+        let cleanPath = wantCleanBase
           ? path.join(clipsDir, `clip-${clipIdx}-clean.mp4`)
           : null;
         const renderQuality = resolveRenderQuality(planTier, format);
@@ -11740,6 +11787,9 @@ async function processJobInner(jobId, ctl = {}) {
               talkFormat,
               faceAnalysisVideo
             );
+          }
+          if (modeMeta.render_mode === "full_frame" && !cleanPath) {
+            cleanPath = path.join(clipsDir, `clip-${clipIdx}-clean.mp4`);
           }
           console.log(
             `[renderClip] START clip ${clipIdx} — ${start}→${end} (${Math.round(end - start)}s) ` +
@@ -11810,6 +11860,8 @@ async function processJobInner(jobId, ctl = {}) {
               render_mode: "normal",
               split_confidence: null,
             };
+          } else if (layoutMeta?.effective_mode === "full_frame") {
+            modeMeta = { ...modeMeta, render_mode: "full_frame", split_confidence: null };
           } else if (layoutMeta?.effective_mode === "visio_split") {
             modeMeta = { ...modeMeta, render_mode: "visio_split" };
           } else if (layoutMeta?.effective_mode === "split_vertical") {
@@ -11818,9 +11870,9 @@ async function processJobInner(jobId, ctl = {}) {
             modeMeta = { ...modeMeta, render_mode: "stream_stack" };
           }
           hasCleanBase = Boolean(cleanPath && existsSync(cleanPath));
-          if (wantCleanBase && cleanPath && existsSync(outPath) && !hasCleanBase) {
+          if (cleanPath && existsSync(outPath) && !hasCleanBase) {
             try {
-              await cutAndReformatNoSubtitles(videoPath, start, end, cleanPath, format, planTier);
+              await cutAndReformatNoSubtitles(videoPath, start, end, cleanPath, format, planTier, modeMeta.render_mode);
               hasCleanBase = existsSync(cleanPath);
             } catch (cleanErr) {
               console.warn(`[renderClip] clean cut failed clip ${clipIdx}:`, cleanErr?.message);
@@ -11839,7 +11891,8 @@ async function processJobInner(jobId, ctl = {}) {
             err: String(pyErr?.message || pyErr).slice(0, 160),
           });
           console.warn("Rendu échoué, fallback cut + reburn sous-titres:", pyErr.message);
-          modeMeta = { render_mode: "normal", split_confidence: null, face_positions_path: null };
+          const fallbackMode = modeMeta.render_mode === "full_frame" ? "full_frame" : "normal";
+          modeMeta = { render_mode: fallbackMode, split_confidence: null, face_positions_path: null };
           montagePlan = null;
           try {
             const fallbackMeta = await fallbackClipWithSubtitles({
@@ -11853,6 +11906,7 @@ async function processJobInner(jobId, ctl = {}) {
               style,
               hook: effectiveHook,
               cleanPath,
+              renderMode: fallbackMode,
               jobId,
               clipIdx,
               hookStyle: job.hook_style,
@@ -13170,7 +13224,9 @@ app.post("/jobs/:id/clips/:index/recut", authMiddleware, async (req, res) => {
         );
       } else {
         const crop = layout?.crop || { x: 0, y: 0, w: 1, h: 1 };
-        const vf = cropFilterFromNorm(crop, dims.outW, dims.outH);
+        const vf = mode === "full_frame"
+          ? fullFrameFilter(dims.outW, dims.outH)
+          : cropFilterFromNorm(crop, dims.outW, dims.outH);
         await cutCroppedWindow(sourcePath, localStart, localEnd, cleanPath, vf, "paid");
         burnMeta = await reburnSubtitlesOnCleanBase(
           cleanPath,
@@ -13242,7 +13298,7 @@ app.post("/jobs/:id/clips/:index/recut", authMiddleware, async (req, res) => {
             ? "stream_stack"
             : isVisio
               ? "visio_split"
-              : renderMode,
+              : renderModeFromLayout(firstLayout || layout, renderMode),
         ...(burnMeta?.subtitle_lines ? { subtitle_lines: burnMeta.subtitle_lines } : {}),
       };
       if (frontendJobId) {

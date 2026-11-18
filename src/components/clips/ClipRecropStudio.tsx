@@ -228,6 +228,7 @@ export function ClipRecropStudio({
   const crop = layout.crop ?? defaultCropForFormat(format, sourceAr);
   const isStack = isStackedLayout(layout);
   const isGaming = layout.mode === "stream_stack";
+  const isFullFrame = layout.mode === "full_frame";
   const formats: ClipOutputFormat[] = ["9:16", "1:1", "16:9"];
   const formatLabel: Record<ClipOutputFormat, string> = {
     "9:16": labels.format916,
@@ -380,7 +381,7 @@ export function ClipRecropStudio({
               else v.pause();
             }}
           />
-          {ready ? (
+          {ready && !isFullFrame ? (
             <CropHandles
               layout={layout}
               crop={crop}
@@ -423,7 +424,7 @@ export function ClipRecropStudio({
             type="button"
             disabled={disabled}
             onClick={() => {
-              if (isStack) {
+              if (isStack || isFullFrame) {
                 onHistoryMark?.();
                 onLayoutChange({
                   mode: "talk_crop",
@@ -450,7 +451,7 @@ export function ClipRecropStudio({
               // #endregion
             }}
             className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-              !isStack ? "bg-white text-zinc-900" : "text-white/70 hover:text-white"
+              !isStack && !isFullFrame ? "bg-white text-zinc-900" : "text-white/70 hover:text-white"
             }`}
           >
             {labels.layoutCrop}
@@ -529,11 +530,16 @@ export function ClipRecropStudio({
                 isStack ? (isGaming ? "h-[47%]" : "h-1/2") : "bottom-0"
               }`}
             >
-              <ClipCroppedVideo
-                ref={previewARef}
-                src={sourceUrl}
-                crop={isStack && layout.cam ? layout.cam : crop}
-              />
+              {isFullFrame ? (
+                <video ref={previewARef} src={sourceUrl} muted playsInline preload="auto"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-contain" />
+              ) : (
+                <ClipCroppedVideo
+                  ref={previewARef}
+                  src={sourceUrl}
+                  crop={isStack && layout.cam ? layout.cam : crop}
+                />
+              )}
             </div>
             <div
               className={`absolute inset-x-0 overflow-hidden ${

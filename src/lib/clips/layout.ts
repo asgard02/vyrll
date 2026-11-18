@@ -8,7 +8,7 @@ export type ClipLayoutRect = {
 export type ClipOutputFormat = "9:16" | "1:1" | "16:9";
 
 export type ClipEditorLayout = {
-  mode: "stream_stack" | "talk_crop" | "visio_split" | "normal";
+  mode: "stream_stack" | "talk_crop" | "visio_split" | "normal" | "full_frame";
   format: ClipOutputFormat;
   cam?: ClipLayoutRect | null;
   game?: ClipLayoutRect | null;
@@ -47,7 +47,8 @@ export function parseEditorLayout(raw: unknown): ClipEditorLayout | null {
     o.mode === "stream_stack" ||
     o.mode === "talk_crop" ||
     o.mode === "visio_split" ||
-    o.mode === "normal"
+    o.mode === "normal" ||
+    o.mode === "full_frame"
       ? o.mode
       : null;
   if (!mode) return null;
@@ -170,6 +171,7 @@ export function layoutFromRenderMode(
   renderMode: string | null | undefined,
   format: ClipOutputFormat = "9:16"
 ): ClipEditorLayout {
+  if (renderMode === "full_frame" && format === "9:16") return { mode: "full_frame", format };
   if (renderMode === "stream_stack") return defaultGamingLayout(format);
   if (renderMode === "visio_split" || renderMode === "split_vertical") {
     return defaultSplitLayout(format);
@@ -448,6 +450,9 @@ export function applyFormatToLayout(
   format: ClipOutputFormat
 ): ClipEditorLayout {
   if (layout.mode === "visio_split") return defaultSplitLayout(format);
+  if (layout.mode === "full_frame") {
+    return format === "9:16" ? { mode: "full_frame", format } : defaultTalkLayout(format);
+  }
   return {
     ...cloneLayout(layout),
     format,
