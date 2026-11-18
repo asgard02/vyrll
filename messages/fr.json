@@ -1412,7 +1412,7 @@
       "LONG_AUTO_DISABLED": "Les vidéos de plus de 1h15 ne sont pas encore ouvertes en mode auto. Sur Twitch, passe en mode Manuel.",
       "INVALID_SEGMENT": "Segment invalide (début trop près de la fin).",
       "DOWNLOAD_FAILED": "Téléchargement impossible.",
-      "LOW_SOURCE_QUALITY": "La vidéo récupérée est trop basse en définition pour nos clips (YouTube n'a pas fourni assez de pixels). Réessaie avec des cookies à jour, ou passe par l'upload d'un fichier HD.",
+      "LOW_SOURCE_QUALITY": "La source YouTube récupérée est inférieure à 720p. Choisis une vidéo de meilleure qualité ou importe un fichier HD.",
       "YOUTUBE_COOKIES_EXPIRED": "Le téléchargement de la vidéo a échoué. Réessaie dans quelques instants.",
       "YOUTUBE_RATE_LIMITED": "YouTube a temporairement limité les téléchargements. Réessaie dans quelques minutes.",
       "TRANSCRIPTION_FAILED": "Erreur de transcription.",

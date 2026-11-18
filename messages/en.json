@@ -1412,7 +1412,7 @@
       "LONG_AUTO_DISABLED": "Videos longer than 1h15 are not open in auto mode yet. On Twitch, switch to Manual.",
       "INVALID_SEGMENT": "Invalid segment (start too close to the end).",
       "DOWNLOAD_FAILED": "Download failed.",
-      "LOW_SOURCE_QUALITY": "The retrieved video resolution is too low for our clips (YouTube didn't provide enough pixels). Try with updated cookies, or upload an HD file.",
+      "LOW_SOURCE_QUALITY": "The retrieved YouTube source is below 720p. Choose a higher-quality video or upload an HD file.",
       "YOUTUBE_COOKIES_EXPIRED": "The video download failed. Please try again in a few moments.",
       "YOUTUBE_RATE_LIMITED": "YouTube temporarily rate-limited downloads. Try again in a few minutes.",
       "TRANSCRIPTION_FAILED": "Transcription error.",

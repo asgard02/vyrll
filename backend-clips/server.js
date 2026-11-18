@@ -68,6 +68,15 @@ import {
 } from "./long-auto-window.js";
 import { chooseSegmentSync } from "./segment-sync.js";
 import { placeSubtitleWords, subsTimingLine } from "./subs-timing.js";
+import {
+  sourceResolutionMeetsPolicy,
+  youtubeSourceQualityPolicy,
+  buildYoutubeFormatSelector,
+} from "./youtube-source-quality.js";
+import {
+  isYoutubeBotOrAuthFailure,
+  youtubeDownloadFailure,
+} from "./youtube-download-failure.js";
 import { planWorkerWake, renderStartLine } from "./render-start.js";
 import { shouldUseSmartCrop } from "./smart-crop-policy.js";
 import {
@@ -441,7 +450,7 @@ async function pruneSourceCache() {
   }
 }
 
-async function tryAdoptSourceCache(url, workDir) {
+async function tryAdoptSourceCache(url, workDir, opts = {}) {
   if (!isSourceCacheEnabled()) return null;
   const dir = sourceCacheEntryDir(url);
   const src = path.join(dir, "video.mp4");
@@ -459,10 +468,14 @@ async function tryAdoptSourceCache(url, workDir) {
     return null;
   }
   const aspect = await getVideoAspectRatio(src);
-  const floor = getYoutubeSourceHeightFloor() || 720;
+  const sourcePolicy = youtubeSourcePolicy({ preferHd: opts.preferHd === true });
+  const floor = sourcePolicy.floor || 720;
   if (!aspect || aspect.height < floor) return null;
   await ensureDir(workDir);
   await linkOrCopy(src, path.join(workDir, "video.mp4"));
+  console.log(
+    `[source-cache] accepted ${aspect.width}x${aspect.height} policy=${sourcePolicy.label} floor=${floor}px`
+  );
   return { height: aspect.height, width: aspect.width };
 }
 
@@ -1016,8 +1029,6 @@ const YTDLP_SEGMENT_IDLE_TIMEOUT_MS = Math.max(
   Number(process.env.YTDLP_SEGMENT_IDLE_TIMEOUT_MS) || 60_000
 );
 const PAID_HD_WEBPAGE_CLIENTS = ["default", "android_vr", "web"];
-/** Paid extraits : en dessous, ce n’est pas un clip (pas de SABR 360). */
-const PAID_SEGMENT_MIN_HEIGHT = 720;
 const FFMPEG_PROXY_TIMEOUT_MS = Math.max(60_000, Number(process.env.FFMPEG_PROXY_TIMEOUT_MS) || 600_000);
 const CLIP_BACKEND_FETCH_TIMEOUT_MS = Math.max(10_000, Number(process.env.CLIP_BACKEND_FETCH_TIMEOUT_MS) || 45_000);
 const CLIP_PROXY_ALLOWED_HOSTS = (process.env.CLIP_PROXY_ALLOWED_HOSTS || "")
@@ -1664,21 +1675,13 @@ async function ensureDir(dir) {
  */
 const DEFAULT_YT_DLP_CLIENT_CHAIN = ["default", "web_embedded"];
 
-/** 1080 par défaut. `YT_DLP_MIN_SOURCE_HEIGHT=0` désactive la garde. Entier entre 360 et 4320 sinon. */
+/** Minimum native source height for YouTube, independent of export quality. */
 function getMinSourceHeightForYoutubeUrl() {
-  const raw = process.env.YT_DLP_MIN_SOURCE_HEIGHT?.trim();
-  if (!raw) return 1080;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return 1080;
-  if (n === 0) return 0;
-  return Math.min(4320, Math.max(360, Math.floor(n)));
+  return youtubeSourceQualityPolicy("free").floor;
 }
 
-/** Seuil ffprobe pour la garde « 1080p » (YouTube encode souvent ~1008–1012 px de haut). */
-function getYoutubeSourceHeightFloor() {
-  const minH = getMinSourceHeightForYoutubeUrl();
-  if (minH <= 0) return 0;
-  return minH === 1080 ? 1000 : minH;
+function youtubeSourcePolicy({ preferHd = false } = {}) {
+  return youtubeSourceQualityPolicy(preferHd === true ? "paid" : "free");
 }
 
 /**
@@ -1882,17 +1885,6 @@ function getYtDlpDownloadBaseArgs() {
   return args;
 }
 
-/** Détecte l’échec YouTube « bot / connexion / session » (cookies expirés ou IP datacenter). */
-function isYoutubeBotOrAuthFailure(text) {
-  const s = String(text || "");
-  return (
-    /Sign in to confirm/i.test(s) ||
-    /not a bot/i.test(s) ||
-    /confirm you.?re not a bot/i.test(s) ||
-    /page needs to be reloaded/i.test(s)
-  );
-}
-
 function isYoutubeCookiesExpired(text) {
   return /cookies are no longer valid|provided YouTube account cookies/i.test(
     String(text || "")
@@ -1940,6 +1932,9 @@ function ytDlpClientsForLooseFallback(chain, drmClients) {
 }
 
 function ingestYtDlpClientFailure(classified, client, state) {
+  if (classified.kind === "bot_auth" || classified.kind === "cookies_expired") {
+    state.sawAuthFailure = true;
+  }
   if (classified.kind === "cookies_expired" && !state.skipCookies) {
     console.warn("[yt-dlp] cookies expirés — suite de la chaîne sans cookies");
     state.skipCookies = true;
@@ -3052,34 +3047,15 @@ function ytDlpFragmentArgs() {
  * DASH merge seulement après les progressives. Pas de fallback 360p ici.
  */
 function buildYoutubeYtDlpFormatSelector() {
-  const minH = getMinSourceHeightForYoutubeUrl();
-  // 720 : sous le seuil ffprobe 1000, au-dessus du 360p bot-restricted.
-  const minFmt = minH > 0 ? 720 : 0;
-  const hi = "1080";
-  if (minFmt > 0) {
-    const band = `[height<=${hi}][height>=${minFmt}]`;
-    return [
-      `best${band}[ext=mp4]`,
-      `best${band}`,
-      `bestvideo${band}[vcodec^=avc1]+bestaudio[ext=m4a]`,
-      `bestvideo${band}+bestaudio`,
-    ].join("/");
-  }
-  return [
-    `best[height<=${hi}][ext=mp4]`,
-    `best[height<=${hi}]`,
-    `bestvideo[height<=${hi}][vcodec^=avc1]+bestaudio[ext=m4a]`,
-    `bestvideo[height<=${hi}]+bestaudio`,
-    "best",
-  ].join("/");
+  return buildYoutubeFormatSelector();
 }
 
 /** Fallback large si aucun client n'a de ≥720 (vidéos vraiment basses). */
 const YT_DLP_FORMAT_FALLBACK_LOOSE =
   "best[height<=1080][ext=mp4]/best[height<=1080]/best[ext=mp4]/best/worst";
-/** 480 = encore correct. 360 = itag 18 SABR mux, dernier HTTPS quand le DASH n'a plus d'URL. */
-const YT_DLP_OK_FALLBACK_HEIGHT = 480;
-const YT_DLP_SABR_MUX_MIN_HEIGHT = 360;
+/** Aucun repli YouTube ne doit livrer une source sous 720p. */
+const YT_DLP_OK_FALLBACK_HEIGHT = 720;
+const YT_DLP_SABR_MUX_MIN_HEIGHT = 720;
 
 async function rememberLowResVideoFallback(bestFallback, fallbackPath, videoPath, aspect, extra) {
   if (!aspect) return bestFallback;
@@ -3110,33 +3086,51 @@ async function cleanupYtDlpRetryArtifacts(outDir, videoPath, audioPath) {
 }
 
 /** Après téléchargement : si URL YouTube et garde active, vérifie la hauteur du flux fusionné. */
-async function ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath) {
-  const minH = getMinSourceHeightForYoutubeUrl();
+async function ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath, policy = youtubeSourcePolicy()) {
+  const minH = policy.requestedHeight;
   if (minH <= 0) return { ok: true };
   const vid = extractYouTubeVideoId(safeUrl);
   if (!vid) return { ok: true };
-  const floor = getYoutubeSourceHeightFloor();
+  const floor = policy.floor;
   const aspect = await getVideoAspectRatio(videoPath);
-  if (!aspect) return { ok: true };
-  if (aspect.height >= floor) return { ok: true };
+  if (!aspect) throw new Error("DOWNLOAD_FAILED: unable to verify YouTube source resolution");
+  if (sourceResolutionMeetsPolicy(aspect.height, policy)) return { ok: true, aspect };
   return { ok: false, aspect, floor };
 }
 
 /** HLS natif : yt-dlp peut exit 1 (« no data blocks » sur le dernier fragment) alors que le mp4 est complet. */
-async function recoverUsableYtDlpVideo(videoPath, safeUrl) {
+async function recoverUsableYtDlpVideo(videoPath, safeUrl, policy = youtubeSourcePolicy()) {
   try {
     const st = await fs.stat(videoPath);
     if (!st.isFile() || st.size < 200_000) {
       return { ok: false, size: st.size || 0 };
     }
-    const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath);
+    const verdict = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath, policy);
     return {
-      ok: policy.ok !== false,
+      ok: verdict.ok !== false,
       size: st.size,
-      height: policy.aspect?.height ?? null,
+      height: verdict.aspect?.height ?? null,
     };
   } catch {
     return { ok: false, size: 0 };
+  }
+}
+
+async function logDownloadedYoutubeSource(videoPath, policy, client = "unknown") {
+  try {
+    const { stdout } = await runCommand("ffprobe", [
+      "-v", "error", "-select_streams", "v:0",
+      "-show_entries", "stream=codec_name,width,height,avg_frame_rate,r_frame_rate,pix_fmt",
+      "-of", "json", videoPath,
+    ]);
+    const stream = JSON.parse(stdout || "{}")?.streams?.[0] || {};
+    console.log(
+      `[yt-dlp] selected client=${client} video=${stream.width || "?"}x${stream.height || "?"} ` +
+        `fps=${stream.avg_frame_rate || stream.r_frame_rate || "?"} codec=${stream.codec_name || "?"} ` +
+        `pix_fmt=${stream.pix_fmt || "?"} policy=${policy.label} floor=${policy.floor}px`
+    );
+  } catch (err) {
+    console.warn(`[yt-dlp] selected video probe failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -3151,13 +3145,19 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
   const videoPath = path.join(outDir, "video.mp4");
   const audioPath = path.join(outDir, "audio.mp3");
   const fallbackPath = path.join(outDir, "video.fallback.mp4");
+  const sourcePolicy = youtubeSourcePolicy({ preferHd: opts.preferHd === true });
   const { args: base, mode: authMode } = getYtDlpAuthPrefixArgs({ strictCookieFile: true });
-  console.log(`[yt-dlp] auth=${authMode}`);
+  console.log(
+    `[yt-dlp] auth=${authMode} policy=${sourcePolicy.label} ` +
+      `requested=${sourcePolicy.requestedHeight}p floor=${sourcePolicy.floor}px`
+  );
 
   let lastErr;
   let ok = false;
+  let stickyWin = null;
   /** Meilleur flux sous le seuil (vidéos sans vrai 1080p). */
   let bestFallback = null;
+  let stopQualitySearch = false;
   await fs.unlink(fallbackPath).catch(() => {});
 
   if (isTwitchVideoUrl(safeUrl)) {
@@ -3203,13 +3203,23 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
 
   if (!ok) {
   const chain = resolveYtDlpClientChain();
-  const formatSelector = buildYoutubeYtDlpFormatSelector();
-  const ytAuth = { skipCookies: false, drmClients: new Set() };
+  const formatSelector = buildYoutubeYtDlpFormatSelector(sourcePolicy);
+  const ytAuth = { skipCookies: false, drmClients: new Set(), sawAuthFailure: false };
   console.log(`[yt-dlp] player_client chain: ${chain.join(" → ")}`);
   console.log(`[yt-dlp] format=${formatSelector} ram-safe`);
-  let stickyWin = null;
   const sticky = await readStickyYtDlpClient();
-  if (sticky && !ytAuth.drmClients.has(String(sticky.client).toLowerCase())) {
+  const stickyIsPrimaryClient =
+    sticky &&
+    String(sticky.client).toLowerCase() === String(chain[0] || "").toLowerCase();
+  if (sticky && !stickyIsPrimaryClient) {
+    // A previous fallback must never outrank the configured client chain. In
+    // particular, a cached web_embedded success is slower than `default` and
+    // may survive after the user refreshes their YouTube cookies.
+    console.log(
+      `[yt-dlp] ignore cached fallback player_client=${sticky.client}; primary=${chain[0] || "none"}`
+    );
+  }
+  if (stickyIsPrimaryClient && !ytAuth.drmClients.has(String(sticky.client).toLowerCase())) {
     const client = sticky.client;
     const allowWebpage = !!sticky.allowWebpage;
     try {
@@ -3238,7 +3248,7 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
         ],
         { timeoutMs: YTDLP_TIMEOUT_MS }
       );
-      const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath);
+      const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath, sourcePolicy);
       if (!policy.ok && policy.aspect) {
         console.log(
           `[yt-dlp] sticky client=${client} trop bas (${policy.aspect.width}x${policy.aspect.height}) — chaîne normale`
@@ -3255,6 +3265,8 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
             client,
           };
         }
+      } else if (policy.aspect && policy.aspect.height < 1000) {
+        bestFallback = await rememberLowResVideoFallback(bestFallback, fallbackPath, videoPath, policy.aspect, { floor: sourcePolicy.floor, client });
       } else {
         console.log(
           `[yt-dlp] download ok client=${client}${allowWebpage ? " webpage HD" : ""} sticky`
@@ -3265,12 +3277,14 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
     } catch (err) {
       if (isJobCancelledError(err)) throw err;
       lastErr = err;
-      const classified = throwIfYtDlpRateLimited(err, `sticky client=${client}`);
+      const classified = classifyYtDlpFailure(err?.message || err);
+      if (classified.has429 && bestFallback?.height >= sourcePolicy.floor) stopQualitySearch = true;
+      else throwIfYtDlpRateLimited(err, `sticky client=${client}`);
       console.log(
         `[yt-dlp] sticky client=${client} fail kind=${classified.kind} — ${classified.firstLine}`
       );
       if (classified.hasNoDataBlocks || classified.kind === "no_data_blocks") {
-        const recovered = await recoverUsableYtDlpVideo(videoPath, safeUrl);
+        const recovered = await recoverUsableYtDlpVideo(videoPath, safeUrl, sourcePolicy);
         if (recovered.ok) {
           console.log(
             `[yt-dlp] download ok client=${client} sticky recovered after no_data_blocks (${recovered.size} octets)`
@@ -3289,7 +3303,7 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
     }
   }
   for (let i = 0; i < chain.length; ) {
-    if (ok) break;
+    if (ok || stopQualitySearch) break;
     const client = chain[i];
     if (ytAuth.drmClients.has(String(client).toLowerCase())) {
       i += 1;
@@ -3317,7 +3331,7 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
         ...ytDlpFragmentArgs(),
         safeUrl,
       ], { timeoutMs: YTDLP_TIMEOUT_MS });
-      const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath);
+      const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath, sourcePolicy);
       if (!policy.ok && policy.aspect) {
         console.log(
           `[yt-dlp] client=${client} flux trop bas (${policy.aspect.width}x${policy.aspect.height}, seuil ${policy.floor}px) — essai client suivant`
@@ -3337,6 +3351,11 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
         i += 1;
         continue;
       }
+      if (policy.aspect && policy.aspect.height < 1000) {
+        bestFallback = await rememberLowResVideoFallback(bestFallback, fallbackPath, videoPath, policy.aspect, { floor: sourcePolicy.floor, client });
+        i += 1;
+        continue;
+      }
       console.log(`[yt-dlp] download ok client=${client}`);
       ok = true;
       stickyWin = { client, allowWebpage: ytDlpWebpageAllowedByEnv() };
@@ -3344,12 +3363,13 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
     } catch (err) {
       if (isJobCancelledError(err)) throw err;
       lastErr = err;
+      if (classifyYtDlpFailure(err?.message || err).has429 && bestFallback?.height >= sourcePolicy.floor) { stopQualitySearch = true; break; }
       const classified = throwIfYtDlpRateLimited(err, `client=${client}`);
       console.log(
         `[yt-dlp] client=${client} fail kind=${classified.kind} — ${classified.firstLine}`
       );
       if (classified.hasNoDataBlocks || classified.kind === "no_data_blocks") {
-        const recovered = await recoverUsableYtDlpVideo(videoPath, safeUrl);
+        const recovered = await recoverUsableYtDlpVideo(videoPath, safeUrl, sourcePolicy);
         if (recovered.ok) {
           console.log(
             `[yt-dlp] download ok client=${client} recovered after no_data_blocks (${recovered.size} octets)`
@@ -3375,10 +3395,9 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
       i += 1;
     }
   }
-  // Paid : player_skip=webpage bloque souvent le 1080 (bot / SABR). Un retry
-  // avec la watch page récupère android_vr / default 1080p avant le mux 360p.
-  if (!ok && opts.preferHd === true) {
-    console.log("[yt-dlp] paid HD: retry with watch page (no player_skip)");
+  // Chercher une meilleure source avec la watch page avant de retenir le 720p.
+  if (!ok && !stopQualitySearch) {
+    console.log("[yt-dlp] retry HD with watch page (no player_skip)");
     for (const client of PAID_HD_WEBPAGE_CLIENTS) {
       if (ytAuth.drmClients.has(String(client).toLowerCase())) continue;
       try {
@@ -3391,7 +3410,7 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
           formatSelector,
           timeoutMs: YTDLP_TIMEOUT_MS,
         });
-        const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath);
+        const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath, sourcePolicy);
         if (!policy.ok && policy.aspect) {
           console.log(
             `[yt-dlp] webpage HD client=${client} trop bas (${policy.aspect.width}x${policy.aspect.height})`
@@ -3407,6 +3426,10 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
           }
           continue;
         }
+        if (policy.aspect && policy.aspect.height < 1000) {
+          bestFallback = await rememberLowResVideoFallback(bestFallback, fallbackPath, videoPath, policy.aspect, { floor: sourcePolicy.floor, client });
+          continue;
+        }
         console.log(`[yt-dlp] download ok client=${client} webpage HD`);
         ok = true;
         stickyWin = { client, allowWebpage: true };
@@ -3414,6 +3437,7 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
       } catch (err) {
         if (isJobCancelledError(err)) throw err;
         lastErr = err;
+        if (classifyYtDlpFailure(err?.message || err).has429 && bestFallback?.height >= sourcePolicy.floor) { stopQualitySearch = true; break; }
         const classified = throwIfYtDlpRateLimited(err, `webpage HD client=${client}`);
         console.log(
           `[yt-dlp] webpage HD client=${client} fail kind=${classified.kind} — ${classified.firstLine}`
@@ -3424,7 +3448,10 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
   }
   if (!ok) {
     assertNotCancelled();
-    throwIfYtDlpRateLimited(lastErr, "before loose fallback");
+    if (!(bestFallback?.height >= sourcePolicy.floor)) throwIfYtDlpRateLimited(lastErr, "before loose fallback");
+    if (bestFallback && bestFallback.height < sourcePolicy.floor) {
+      throw youtubeDownloadFailure({ bestFallback, floor: sourcePolicy.floor, lastError: lastErr, sawAuthFailure: ytAuth.sawAuthFailure });
+    }
     // Beaucoup de vidéos n'ont que du 720p natif : on garde le meilleur flux plutôt que d'échouer.
     if (bestFallback && bestFallback.height >= YT_DLP_OK_FALLBACK_HEIGHT) {
       await fs.rename(fallbackPath, videoPath);
@@ -3485,6 +3512,7 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
             );
             continue;
           }
+          if (aspect) bestFallback = await rememberLowResVideoFallback(bestFallback, fallbackPath, videoPath, aspect, { floor: sourcePolicy.floor, client: looseClient });
           throw lastErr || new Error("LOW_SOURCE_HEIGHT after loose fallback");
         } catch (looseErr) {
           if (isJobCancelledError(looseErr)) throw looseErr;
@@ -3502,7 +3530,7 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
           );
           ok = true;
         } else {
-          throw lastErr || new Error("DOWNLOAD_FAILED");
+          throw youtubeDownloadFailure({ bestFallback, floor: sourcePolicy.floor, lastError: lastErr, sawAuthFailure: ytAuth.sawAuthFailure });
         }
       }
     }
@@ -3512,6 +3540,9 @@ async function downloadWithYtDlp(url, outDir, opts = {}) {
   if (ok && stickyWin) {
     await writeStickyYtDlpClient(stickyWin.client, stickyWin.allowWebpage);
   }
+  }
+  if (!isTwitchVideoUrl(safeUrl)) {
+    await logDownloadedYoutubeSource(videoPath, sourcePolicy, stickyWin?.client);
   }
   // Log flux audio source (détecte mono / low sample-rate / bitrate pauvre vs YouTube).
   try {
@@ -3684,13 +3715,14 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
   const b = formatSectionTimestamp(endSec);
   const { args: base, mode: authMode } = getYtDlpAuthPrefixArgs({ strictCookieFile: true });
   console.log(`[yt-dlp] auth=${authMode}`);
-  const ytAuth = { skipCookies: false, drmClients: new Set() };
+  const ytAuth = { skipCookies: false, drmClients: new Set(), sawAuthFailure: false };
 
   // Twitch : pas de player_client YouTube. Et surtout PAS --force-keyframes-at-cuts :
   // yt-dlp/ffmpeg bascule alors sur le HLS `index-muted-*.m3u8` → audio silencieux
   // → Whisper vide → NO_SEGMENTS_IN_WINDOW en mode manuel.
   const twitch = isTwitchVideoUrl(safeUrl);
   const preferHd = opts.preferHd === true && !twitch;
+  const sourcePolicy = youtubeSourcePolicy({ preferHd });
   const sectionDur = Number(opts.clipDur);
   const sectionBudgetMs =
     Number.isFinite(sectionDur) && sectionDur > 0 ? clipBudgetTimeoutMs(sectionDur) : 0;
@@ -3707,12 +3739,15 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
   const chain = twitch ? ["twitch"] : resolveYtDlpClientChain();
   const formatSelector = twitch
     ? "best[height<=1080]/best"
-    : buildYoutubeYtDlpFormatSelector();
+    : buildYoutubeYtDlpFormatSelector(sourcePolicy);
   console.log(
     `[yt-dlp] ${twitch ? "twitch segment (no force-keyframes)" : `player_client chain: ${chain.join(" → ")}`}`
   );
   if (!twitch) {
-    console.log(`[yt-dlp] format=${formatSelector} ram-safe`);
+    console.log(
+      `[yt-dlp] format=${formatSelector} ram-safe policy=${sourcePolicy.label} ` +
+        `requested=${sourcePolicy.requestedHeight}p floor=${sourcePolicy.floor}px`
+    );
   }
   const getStreamStartSec = async (mediaPath, selector) => {
     try {
@@ -3951,9 +3986,10 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
   let actualStartSec = startSec; // par défaut = temps demandé
   let syncMethod = "none";
   let bestFallback = null;
+  let stopQualitySearch = false;
   const fallbackPath = path.join(outDir, "video.fallback.mp4");
   await fs.unlink(fallbackPath).catch(() => {});
-  for (let i = 0; i < chain.length; ) {
+  for (let i = 0; i < chain.length && !stopQualitySearch; ) {
     const client = chain[i];
     if (!twitch && ytAuth.drmClients.has(String(client).toLowerCase())) {
       i += 1;
@@ -4058,7 +4094,7 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
         `[segment-sync] actualStartSec=${actualStartSec.toFixed(3)}s (aStart=${aStart.toFixed(3)}s startSec=${startSec} trim=${trimSec.toFixed(3)}s method=${trimMethod})`
       );
 
-      const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath);
+      const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath, sourcePolicy);
       if (!policy.ok && policy.aspect) {
         console.log(
           `[yt-dlp] client=${client} flux trop bas (${policy.aspect.width}x${policy.aspect.height}, seuil ${policy.floor}px) — essai client suivant`
@@ -4079,6 +4115,11 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
         i += 1;
         continue;
       }
+      if (!twitch && policy.aspect && policy.aspect.height < 1000) {
+        bestFallback = await rememberLowResVideoFallback(bestFallback, fallbackPath, videoPath, policy.aspect, { floor: sourcePolicy.floor, client, actualStartSec, syncMethod });
+        i += 1;
+        continue;
+      }
       console.log(`[yt-dlp] download ok client=${client}`);
       ok = true;
       break;
@@ -4086,6 +4127,7 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
       if (isJobCancelledError(err)) throw err;
       lastErr = err;
       if (!twitch) {
+        if (classifyYtDlpFailure(err?.message || err).has429 && bestFallback?.height >= sourcePolicy.floor) { stopQualitySearch = true; break; }
         const classified = throwIfYtDlpRateLimited(err, `segment client=${client}`);
         console.log(
           `[yt-dlp] client=${client} fail kind=${classified.kind} — ${classified.firstLine}`
@@ -4109,8 +4151,8 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
       i += 1;
     }
   }
-  if (!ok && preferHd) {
-    console.log("[yt-dlp] paid HD: retry with watch page (no player_skip) (segment)");
+  if (!ok && !twitch && !stopQualitySearch) {
+    console.log("[yt-dlp] retry HD with watch page (no player_skip) (segment)");
     for (const client of PAID_HD_WEBPAGE_CLIENTS) {
       if (ytAuth.drmClients.has(String(client).toLowerCase())) continue;
       try {
@@ -4145,7 +4187,7 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
         await syncSegmentAv(videoPath, decision.trimSec, { both: decision.trimBoth === true });
         actualStartSec = aStart >= 1 ? aStart : startSec;
         syncMethod = decision.method;
-        const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath);
+        const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath, sourcePolicy);
         if (!policy.ok && policy.aspect) {
           console.log(
             `[yt-dlp] webpage HD client=${client} trop bas (${policy.aspect.width}x${policy.aspect.height})`
@@ -4165,12 +4207,17 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
           }
           continue;
         }
+        if (!twitch && policy.aspect && policy.aspect.height < 1000) {
+          bestFallback = await rememberLowResVideoFallback(bestFallback, fallbackPath, videoPath, policy.aspect, { floor: sourcePolicy.floor, client, actualStartSec, syncMethod });
+          continue;
+        }
         console.log(`[yt-dlp] download ok client=${client} webpage HD`);
         ok = true;
         break;
       } catch (err) {
         if (isJobCancelledError(err)) throw err;
         lastErr = err;
+        if (classifyYtDlpFailure(err?.message || err).has429 && bestFallback?.height >= sourcePolicy.floor) { stopQualitySearch = true; break; }
         const classified = throwIfYtDlpRateLimited(err, `webpage HD segment client=${client}`);
         console.log(
           `[yt-dlp] webpage HD client=${client} fail kind=${classified.kind} — ${classified.firstLine}`
@@ -4181,24 +4228,20 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
   }
   if (!ok) {
     assertNotCancelled();
-    if (!twitch) throwIfYtDlpRateLimited(lastErr, "before loose segment");
-    const keepMinH = preferHd ? PAID_SEGMENT_MIN_HEIGHT : YT_DLP_OK_FALLBACK_HEIGHT;
+    if (!twitch && !(bestFallback?.height >= sourcePolicy.floor)) throwIfYtDlpRateLimited(lastErr, "before loose segment");
+    if (!twitch && bestFallback && bestFallback.height < sourcePolicy.floor) {
+      throw youtubeDownloadFailure({ bestFallback, floor: sourcePolicy.floor, lastError: lastErr, sawAuthFailure: ytAuth.sawAuthFailure });
+    }
+    const keepMinH = YT_DLP_OK_FALLBACK_HEIGHT;
     if (bestFallback && bestFallback.height >= keepMinH) {
       await fs.rename(fallbackPath, videoPath);
       actualStartSec = bestFallback.actualStartSec;
+      syncMethod = bestFallback.syncMethod ?? syncMethod;
       console.warn(
         `[yt-dlp] aucun client ≥${bestFallback.floor}px — fallback segment ` +
           `${bestFallback.width}x${bestFallback.height} (client=${bestFallback.client})`
       );
       ok = true;
-    } else if (preferHd) {
-      throw lastErr || new Error(
-        `LOW_SOURCE_HEIGHT paid segment ${
-          bestFallback
-            ? `${bestFallback.width}x${bestFallback.height}`
-            : "none"
-        }`
-      );
     } else if (!twitch) {
       if (!(bestFallback && bestFallback.height >= YT_DLP_SABR_MUX_MIN_HEIGHT)) {
         await fs.unlink(fallbackPath).catch(() => {});
@@ -4277,6 +4320,7 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
             );
             continue;
           }
+          if (aspect) bestFallback = await rememberLowResVideoFallback(bestFallback, fallbackPath, videoPath, aspect, { floor: sourcePolicy.floor, client: looseClient });
           throw lastErr || new Error("LOW_SOURCE_HEIGHT after loose segment fallback");
         } catch (looseErr) {
           if (isJobCancelledError(looseErr)) throw looseErr;
@@ -4295,7 +4339,7 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
           );
           ok = true;
         } else {
-          throw lastErr || new Error("DOWNLOAD_FAILED");
+          throw youtubeDownloadFailure({ bestFallback, floor: sourcePolicy.floor, lastError: lastErr, sawAuthFailure: ytAuth.sawAuthFailure });
         }
       }
     } else {
@@ -4305,13 +4349,12 @@ async function downloadWithYtDlpSegment(url, outDir, startSec, endSec, opts = {}
   } else {
     await fs.unlink(fallbackPath).catch(() => {});
   }
-  if (preferHd) {
-    const paidAspect = await getVideoAspectRatio(videoPath);
-    if (paidAspect && paidAspect.height < PAID_SEGMENT_MIN_HEIGHT) {
-      throw new Error(
-        `LOW_SOURCE_HEIGHT paid segment ${paidAspect.width}x${paidAspect.height}`
-      );
-    }
+  if (!twitch) {
+    const policy = await ytDlpDownloadMeetsSourceHeightPolicy(safeUrl, videoPath, sourcePolicy);
+    if (!policy.ok) throw new Error(`LOW_SOURCE_QUALITY best=${policy.aspect.width}x${policy.aspect.height} floor=${policy.floor}px`);
+  }
+  if (!twitch) {
+    await logDownloadedYoutubeSource(videoPath, sourcePolicy, "segment");
   }
   return { videoPath, audioPath, actualStartSec, syncMethod };
 }
@@ -10832,21 +10875,13 @@ async function processJobInner(jobId, ctl = {}) {
 
     // ── Aspect ratio + decision smart_crop AVANT proxy : permet de skip le proxy si inutile.
     const aspectInfo = await getVideoAspectRatio(videoPath);
-    const minH = getMinSourceHeightForYoutubeUrl();
-    const heightFloor = getYoutubeSourceHeightFloor();
-    if (!isUpload && minH > 0 && aspectInfo && aspectInfo.height < heightFloor) {
-      if (aspectInfo.height < YT_DLP_SABR_MUX_MIN_HEIGHT) {
-        console.error(
-          `[processJob] SOURCE TROP BASSE : ${aspectInfo.width}x${aspectInfo.height} (min ${minH}p, seuil eff. ${heightFloor}px). ` +
-            "YouTube n'a pas fourni de flux assez haut — cookies / client web ou PO Token (voir yt-dlp wiki)."
-        );
+    if (!isUpload && isYouTubeVideoUrl(url)) {
+      const sourcePolicy = youtubeSourcePolicy({ preferHd: resolvePlanTier(job.plan) === "paid" });
+      if (!aspectInfo) throw new Error("DOWNLOAD_FAILED: unable to verify YouTube source resolution");
+      if (!sourceResolutionMeetsPolicy(aspectInfo.height, sourcePolicy)) {
         setError("LOW_SOURCE_QUALITY");
         return;
       }
-      console.warn(
-        `[processJob] source sous seuil 1080p : ${aspectInfo.width}x${aspectInfo.height} ` +
-          `(seuil ${heightFloor}px) — on continue avec le meilleur flux disponible`
-      );
     }
     const smartCropOverride = job.smart_crop;
     const isStreamFamily = job.content_family === "stream" && format === "9:16";
@@ -11987,13 +12022,13 @@ async function processJobInner(jobId, ctl = {}) {
         msg.includes("LONG_AUTO_DISABLED") ? "LONG_AUTO_DISABLED" :
         msg.includes("FULL_DOWNLOAD_FORBIDDEN") ? (isYouTubeVideoUrl(url) ? "YOUTUBE_TOO_LONG" : "VIDEO_TOO_LONG") :
         msg.includes("VIDEO_TOO_LONG") ? (isYouTubeVideoUrl(url) ? "YOUTUBE_TOO_LONG" : "VIDEO_TOO_LONG") :
-        msg.includes("LOW_SOURCE_QUALITY") ? "LOW_SOURCE_QUALITY" :
+        msg.includes("YOUTUBE_AUTH_REQUIRED") || botAuth || classifiedJob.kind === "cookies_expired"
+          ? "YOUTUBE_COOKIES_EXPIRED" :
+        msg.includes("LOW_SOURCE_QUALITY") || msg.includes("PAID_SOURCE_1080P_REQUIRED") ? "LOW_SOURCE_QUALITY" :
         msg.includes("WHISPER_TIMEOUT") || msg.includes("JOB_WALL_TIMEOUT") ? "BACKEND_TIMEOUT" :
         msg.includes("UPLOAD_FAILED") ? "UPLOAD_FAILED" :
         msg.includes("GPT_JSON_INVALID") || msg.includes("GPT_MOMENTS_MISSING") ? "PROCESSING_FAILED" :
         msg.includes("YOUTUBE_RATE_LIMITED") || classifiedJob.has429 ? "YOUTUBE_RATE_LIMITED" :
-        botAuth
-          ? "YOUTUBE_COOKIES_EXPIRED" :
         /transcri/i.test(msg) || groqConnFail ? "TRANSCRIPTION_FAILED" :
         /Rendu Pillow|BrokenPipe|render_subtitles|no decoder found|Error opening output/i.test(msg) ? "RENDER_FAILED" :
         /yt-dlp|download|télécharg/i.test(msg) ? "DOWNLOAD_FAILED" :

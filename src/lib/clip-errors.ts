@@ -41,7 +41,7 @@ export const CLIP_JOB_ERROR_LABELS: Record<string, string> = {
   INVALID_SEGMENT: "Segment invalide (début trop près de la fin).",
   DOWNLOAD_FAILED: "Téléchargement impossible.",
   LOW_SOURCE_QUALITY:
-    "La vidéo récupérée est trop basse en définition pour nos clips (YouTube n'a pas fourni assez de pixels). Réessaie avec des cookies à jour, ou passe par l'upload d'un fichier HD.",
+    "La source YouTube récupérée est inférieure à 720p. Choisis une vidéo de meilleure qualité ou importe un fichier HD.",
   YOUTUBE_COOKIES_EXPIRED:
     "Le téléchargement de la vidéo a échoué. Réessaie dans quelques instants.",
   YOUTUBE_RATE_LIMITED:
@@ -104,7 +104,7 @@ export function clipJobErrorLabel(
       INVALID_SEGMENT: "Invalid segment (start too close to the end).",
       DOWNLOAD_FAILED: "Download failed.",
       LOW_SOURCE_QUALITY:
-        "The retrieved video resolution is too low for our clips (YouTube didn't provide enough pixels). Try with updated cookies, or upload an HD file.",
+        "The retrieved YouTube source is below 720p. Choose a higher-quality video or upload an HD file.",
       YOUTUBE_COOKIES_EXPIRED:
         "The video download failed. Please try again in a few moments.",
       YOUTUBE_RATE_LIMITED:
