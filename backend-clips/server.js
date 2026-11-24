@@ -7711,7 +7711,9 @@ async function determineRenderModeForClip(
     return null;
   });
   const fullFrameEvidence = analysis?.full_frame_evidence;
-  const useFullFrame = isPodcast && fullFrameEvidence?.stable === true;
+  const multiFaceSamples = Array.isArray(fullFrameEvidence?.face_counts)
+    ? fullFrameEvidence.face_counts.filter((count) => Number(count) >= 3).length : 0;
+  const useFullFrame = isPodcast && (fullFrameEvidence?.stable === true || multiFaceSamples >= 3);
   console.log(
     `[full-frame] clip=${clipIdx} choice=${useFullFrame ? "full_frame" : "existing"} ` +
     `talk=${talkFormat} samples=${fullFrameEvidence?.sample_count ?? 0} ` +
