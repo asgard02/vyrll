@@ -302,6 +302,10 @@ const BACKEND_SECRET = process.env.BACKEND_SECRET;
 const GROQ_API_KEY = process.env.GROQ_API_KEY?.trim() || "";
 const GROQ_BASE_URL =
   process.env.GROQ_BASE_URL?.trim() || "https://api.groq.com/openai/v1";
+// The B-roll visual reviewer has its own key so it can move independently
+// from the Groq client used by transcription and text planning.
+const OPENAI_VISION_API_KEY = process.env.OPENAI_VISION_API_KEY?.trim() || "";
+const OPENAI_VISION_MODEL = process.env.OPENAI_VISION_MODEL?.trim() || "gpt-6-luna";
 const GROQ_STT_MODEL =
   process.env.GROQ_STT_MODEL?.trim() || "whisper-large-v3-turbo";
 // llama-3.3-70b-versatile retiré Groq 2026-08-16 (404 model_not_found → PROCESSING_FAILED).
@@ -1041,6 +1045,13 @@ const groq = GROQ_API_KEY
   ? new OpenAI({
       apiKey: GROQ_API_KEY,
       baseURL: GROQ_BASE_URL,
+      timeout: GROQ_TIMEOUT_MS,
+    })
+  : null;
+
+const openaiVision = OPENAI_VISION_API_KEY
+  ? new OpenAI({
+      apiKey: OPENAI_VISION_API_KEY,
       timeout: GROQ_TIMEOUT_MS,
     })
   : null;
@@ -8260,6 +8271,14 @@ async function putMontageCacheJson(storagePath, value) {
 const primaryMontageMedia = createPrimaryMontageMediaService({
   runCommand,
   createVisionCompletion: async (params) => {
+    if (openaiVision && params.model === OPENAI_VISION_MODEL) {
+      // This pass only ranks stock candidates. Reasoning is deliberately off:
+      // it keeps latency and cost bounded while JSON carries the decision.
+      return openaiVision.chat.completions.create({
+        ...params,
+        reasoning_effort: "none",
+      });
+    }
     if (!groq) throw new Error("MONTAGE_VISION_UNAVAILABLE");
     return groq.chat.completions.create(params);
   },

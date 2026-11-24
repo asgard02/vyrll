@@ -48,6 +48,7 @@ test("primary vision selects a vertical video and removes every temporary frame"
       choices: [{ message: { content: JSON.stringify({ candidates: [{
         index: 0,
         accepted: true,
+        narrative_score: 0.9,
         action_score: 0.9,
         intent_score: 0.9,
         quality_score: 0.9,
@@ -98,7 +99,7 @@ test("sensitive chapters reject an otherwise relevant identifiable person", asyn
     runCommand: async (_command, args) => fs.writeFile(args.at(-1), Buffer.from("jpeg")),
     createVisionCompletion: async () => ({
       choices: [{ message: { content: JSON.stringify({ candidates: [{
-        index: 0, accepted: true, action_score: 1, intent_score: 1,
+        index: 0, accepted: true, narrative_score: 1, action_score: 1, intent_score: 1,
         quality_score: 1, portrait_score: 1,
         has_logo_or_brand: false, has_identifiable_people: true,
       }] }) } }],
@@ -129,7 +130,7 @@ test("vision rejects a branded frame even when every relevance score is high", a
     runCommand: async (_command, args) => fs.writeFile(args.at(-1), Buffer.from("jpeg")),
     createVisionCompletion: async () => ({
       choices: [{ message: { content: JSON.stringify({ candidates: [{
-        index: 0, accepted: true, action_score: 1, intent_score: 1,
+        index: 0, accepted: true, narrative_score: 1, action_score: 1, intent_score: 1,
         quality_score: 1, portrait_score: 1,
         has_logo_or_brand: true, has_identifiable_people: false,
       }] }) } }],
