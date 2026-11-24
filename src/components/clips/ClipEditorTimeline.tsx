@@ -105,6 +105,8 @@ export function ClipEditorTimeline({
 
   const draggingRef = useRef(false);
   const lastClientXRef = useRef(0);
+  const seekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastDragSeekAtRef = useRef(0);
   const panRafRef = useRef(0);
   const onSeekRef = useRef(onSeekSource);
   onSeekRef.current = onSeekSource;
@@ -122,9 +124,29 @@ export function ClipEditorTimeline({
     );
   }, []);
 
+  const queueDragSeek = useCallback((clientX: number, force = false) => {
+    const now = performance.now();
+    const elapsed = now - lastDragSeekAtRef.current;
+    if (force || elapsed >= 80) {
+      if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+      seekTimerRef.current = null;
+      lastDragSeekAtRef.current = now;
+      seekFromClientX(clientX);
+      return;
+    }
+    if (seekTimerRef.current) return;
+    seekTimerRef.current = setTimeout(() => {
+      seekTimerRef.current = null;
+      lastDragSeekAtRef.current = performance.now();
+      seekFromClientX(lastClientXRef.current);
+    }, Math.max(0, 80 - elapsed));
+  }, [seekFromClientX]);
+
   const stopPanLoop = useCallback(() => {
     if (panRafRef.current) cancelAnimationFrame(panRafRef.current);
     panRafRef.current = 0;
+    if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+    seekTimerRef.current = null;
     draggingRef.current = false;
   }, []);
 
@@ -144,10 +166,10 @@ export function ClipEditorTimeline({
     if (dx) {
       const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
       el.scrollLeft = Math.min(maxScroll, Math.max(0, el.scrollLeft + dx));
-      seekFromClientX(x);
+      queueDragSeek(x);
     }
     panRafRef.current = requestAnimationFrame(edgePanTick);
-  }, [seekFromClientX]);
+  }, [queueDragSeek]);
 
   const startPanLoop = useCallback(() => {
     if (panRafRef.current) return;
@@ -180,24 +202,29 @@ export function ClipEditorTimeline({
         const i = Number(shotEl.getAttribute("data-shot"));
         if (Number.isFinite(i)) onSelectShot(i);
       }
-      seekFromClientX(e.clientX);
+      lastDragSeekAtRef.current = 0;
+      queueDragSeek(e.clientX, true);
       startPanLoop();
     },
-    [disabled, onSelectShot, seekFromClientX, startPanLoop]
+    [disabled, onSelectShot, queueDragSeek, startPanLoop]
   );
 
   const onScrollerPointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!draggingRef.current) return;
       lastClientXRef.current = e.clientX;
-      seekFromClientX(e.clientX);
+      queueDragSeek(e.clientX);
     },
-    [seekFromClientX]
+    [queueDragSeek]
   );
 
-  const endSeekDrag = useCallback(() => {
+  const endSeekDrag = useCallback((e?: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingRef.current) {
+      if (e) lastClientXRef.current = e.clientX;
+      queueDragSeek(lastClientXRef.current, true);
+    }
     stopPanLoop();
-  }, [stopPanLoop]);
+  }, [queueDragSeek, stopPanLoop]);
 
   const dragClipEdge = useCallback(
     (edge: "in" | "out", e: React.PointerEvent) => {
