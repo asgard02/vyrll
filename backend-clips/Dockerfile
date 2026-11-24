@@ -45,6 +45,14 @@ ENV DENO_DIR=/tmp/deno-cache
 # App
 COPY . .
 
+# Official MediaPipe Face Landmarker task. Pin both URL version and digest so a
+# model change cannot silently alter camera decisions between deployments.
+ARG FACE_LANDMARKER_URL=https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+ARG FACE_LANDMARKER_SHA256=64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff
+RUN curl -fsSL "$FACE_LANDMARKER_URL" -o /app/models/face_landmarker.task \
+    && echo "$FACE_LANDMARKER_SHA256  /app/models/face_landmarker.task" | sha256sum -c -
+ENV FACE_LANDMARKER_MODEL=/app/models/face_landmarker.task
+
 EXPOSE 4567
 
 CMD ["node", "server.js"]
