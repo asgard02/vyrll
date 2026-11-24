@@ -42,6 +42,7 @@
   },
   "landing": {
     "nav": {
+      "examples": "Exemples",
       "howItWorks": "Comment ça marche",
       "features": "Fonctionnalités",
       "pricing": "Tarifs",
@@ -362,6 +363,109 @@
       "ready": "{count} clips prêts",
       "score": "viral",
       "caption": "Exemple de génération — clique un clip pour le voir en grand."
+    },
+    "home": {
+      "hero": {
+        "line1": "Une vidéo.",
+        "line2Before": "Des shorts ",
+        "line2Key": "prêts à poster.",
+        "subtitle": "Colle un lien YouTube ou Twitch. TrimoAI trouve les moments, recadre en vertical et ajoute les sous-titres.",
+        "trust": "Gratuit pour commencer · Aucune carte · Sous-titres inclus",
+        "analysisLabel": "Analyse des moments forts"
+      },
+      "examples": {
+        "eyebrow": "Exemples",
+        "title": "Des clips, pas une promesse.",
+        "subtitle": "Trois exports réels : recadrés en 9:16, sous-titres déjà dans l’image.",
+        "items": [
+          {
+            "caption": "Couloir, sous-titres mot à mot",
+            "alt": "Clip vertical : un homme vise une cible dans un couloir, sous-titres à l’écran"
+          },
+          {
+            "caption": "Route de montagne, sous-titres intégrés",
+            "alt": "Clip vertical : une route de montagne, sous-titres à l’écran"
+          },
+          {
+            "caption": "Extrait parlé, sous-titres intégrés",
+            "alt": "Clip vertical : un homme en gilet orange et chapeau de paille devant une foule, sous-titres à l’écran"
+          }
+        ]
+      },
+      "transform": {
+        "title": "Une longue vidéo. Des clips prêts à poster.",
+        "subtitle": "Tu colles le lien. TrimoAI détecte les moments, ajoute les sous-titres, et te rend un MP4 vertical. Tu le postes toi-même.",
+        "sourceLabel": "Vidéo source",
+        "sourceAlt": "Miniature de la vidéo source : un plongeur devant la porte d’un bunker sous-marin",
+        "outputAlt": "Même clip vertical, prêt pour TikTok, Reels et Shorts",
+        "ready": "Même export 9:16. Tu télécharges, tu postes.",
+        "moments": ["Accroche", "Tension", "Révélation"],
+        "outputs": [
+          { "name": "TikTok" },
+          { "name": "Reels" },
+          { "name": "Shorts" }
+        ]
+      },
+      "features": {
+        "eyebrow": "Fonctionnalités",
+        "title": "Tout ce qu’il faut pour poster.",
+        "subtitle": "Détection, score, sous-titres, recadrage. Tu récupères le fichier.",
+        "detectTitle": "Détection des moments",
+        "detectDesc": "L’IA repère accroche, tension et révélation dans la vidéo longue.",
+        "scoreTitle": "Score viral",
+        "scoreDesc": "Chaque clip reçoit une note avant que tu ne le gardes.",
+        "captionsTitle": "Sous-titres stylés",
+        "captionsDesc": "Bulle, Impact, Éditorial et d’autres. Brûlés dans le MP4.",
+        "styleExcerptBefore": "Ce moment ",
+        "styleExcerptKey": "tient",
+        "styleExcerptAfter": " tout seul.",
+        "styleGroup": "Styles de sous-titres",
+        "styles": {
+          "impact": "Impact",
+          "bubble": "Bulle",
+          "editorial": "Éditorial",
+          "neon": "Néon"
+        },
+        "captionAlts": [
+          "Aperçu du style Bulle",
+          "Aperçu du style Impact",
+          "Aperçu du style Éditorial"
+        ],
+        "reframeTitle": "Recadrage 9:16",
+        "reframeDesc": "Le sujet reste dans le cadre, y compris sur une VOD longue.",
+        "sourcesTitle": "YouTube, Twitch, ou un fichier",
+        "sourcesDesc": "Colle le lien. Une fois connecté, tu peux aussi importer un fichier.",
+        "fileLabel": "Fichier"
+      },
+      "steps": {
+        "eyebrow": "Comment ça marche",
+        "title": "De la vidéo longue aux clips, en trois étapes.",
+        "subtitle": "Pas de timeline. Tu colles, tu choisis, tu télécharges.",
+        "items": [
+          {
+            "num": "01",
+            "title": "Colle le lien",
+            "desc": "YouTube ou Twitch. Une fois connecté, tu peux aussi importer un fichier."
+          },
+          {
+            "num": "02",
+            "title": "L’IA coupe et sous-titre",
+            "desc": "Moments forts, recadrage 9:16, sous-titres stylés, score viral."
+          },
+          {
+            "num": "03",
+            "title": "Tu télécharges le MP4",
+            "desc": "Tu postes toi-même sur TikTok, Reels ou Shorts."
+          }
+        ]
+      },
+      "audience": {
+        "eyebrow": "Pour qui"
+      },
+      "cta": {
+        "title": "Tire plus de chaque vidéo.",
+        "subtitle": "Compte gratuit avec 30 min de vidéo. Aucune carte bancaire."
+      }
     }
   },
   "auth": {

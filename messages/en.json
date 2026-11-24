@@ -42,6 +42,7 @@
   },
   "landing": {
     "nav": {
+      "examples": "Examples",
       "howItWorks": "How it works",
       "features": "Features",
       "pricing": "Pricing",
@@ -362,6 +363,109 @@
       "ready": "{count} clips ready",
       "score": "viral",
       "caption": "Sample generation — click a clip to watch it full size."
+    },
+    "home": {
+      "hero": {
+        "line1": "One video.",
+        "line2Before": "Shorts ",
+        "line2Key": "ready to post.",
+        "subtitle": "Paste a YouTube or Twitch link. TrimoAI finds the moments, reframes to vertical, and adds the subtitles.",
+        "trust": "Free to start · No card · Subtitles included",
+        "analysisLabel": "Highlight analysis"
+      },
+      "examples": {
+        "eyebrow": "Examples",
+        "title": "Clips, not a promise.",
+        "subtitle": "Three real exports: reframed to 9:16, subtitles already in the picture.",
+        "items": [
+          {
+            "caption": "Corridor, word-by-word subtitles",
+            "alt": "Vertical clip: a man aiming at a target in a corridor, with on-screen subtitles"
+          },
+          {
+            "caption": "Mountain road, burned-in subtitles",
+            "alt": "Vertical clip: a mountain road, with on-screen subtitles"
+          },
+          {
+            "caption": "Spoken excerpt, burned-in subtitles",
+            "alt": "Vertical clip: a man in an orange vest and straw hat in front of a crowd, with on-screen subtitles"
+          }
+        ]
+      },
+      "transform": {
+        "title": "One long video. Clips ready to post.",
+        "subtitle": "Paste the link. TrimoAI finds the moments, adds subtitles, and gives you a vertical MP4. You post it yourself.",
+        "sourceLabel": "Source video",
+        "sourceAlt": "Source video thumbnail: a diver in front of an underwater bunker door",
+        "outputAlt": "The same vertical clip, ready for TikTok, Reels, and Shorts",
+        "ready": "Same 9:16 export. You download it, you post it.",
+        "moments": ["Hook", "Tension", "Reveal"],
+        "outputs": [
+          { "name": "TikTok" },
+          { "name": "Reels" },
+          { "name": "Shorts" }
+        ]
+      },
+      "features": {
+        "eyebrow": "Features",
+        "title": "Everything you need to post.",
+        "subtitle": "Detection, score, subtitles, reframe. You get the file.",
+        "detectTitle": "Moment detection",
+        "detectDesc": "AI finds the hook, the tension, and the reveal in the long video.",
+        "scoreTitle": "Viral score",
+        "scoreDesc": "Every clip gets a rating before you decide to keep it.",
+        "captionsTitle": "Styled subtitles",
+        "captionsDesc": "Bubble, Impact, Editorial, and others. Burned into the MP4.",
+        "styleExcerptBefore": "This moment ",
+        "styleExcerptKey": "holds",
+        "styleExcerptAfter": " on its own.",
+        "styleGroup": "Subtitle styles",
+        "styles": {
+          "impact": "Impact",
+          "bubble": "Bubble",
+          "editorial": "Editorial",
+          "neon": "Neon"
+        },
+        "captionAlts": [
+          "Preview of the Bubble style",
+          "Preview of the Impact style",
+          "Preview of the Editorial style"
+        ],
+        "reframeTitle": "9:16 reframe",
+        "reframeDesc": "The subject stays in frame, including on a long VOD.",
+        "sourcesTitle": "YouTube, Twitch, or a file",
+        "sourcesDesc": "Paste the link. Once you’re signed in, you can also upload a file.",
+        "fileLabel": "File"
+      },
+      "steps": {
+        "eyebrow": "How it works",
+        "title": "From a long video to clips, in three steps.",
+        "subtitle": "No timeline. You paste, you choose, you download.",
+        "items": [
+          {
+            "num": "01",
+            "title": "Paste the link",
+            "desc": "YouTube or Twitch. Once you’re signed in, you can also upload a file."
+          },
+          {
+            "num": "02",
+            "title": "AI cuts and captions",
+            "desc": "Highlights, 9:16 reframe, styled subtitles, viral score."
+          },
+          {
+            "num": "03",
+            "title": "Download the MP4",
+            "desc": "You post it yourself on TikTok, Reels, or Shorts."
+          }
+        ]
+      },
+      "audience": {
+        "eyebrow": "Who it’s for"
+      },
+      "cta": {
+        "title": "Get more from every video.",
+        "subtitle": "Free account with 30 min of video. No credit card."
+      }
     }
   },
   "auth": {

@@ -62,7 +62,7 @@ export function MarketingFooter({
           {logo ?? (
             <TrimoaiLogo
               markClassName="size-6"
-              wordClassName="text-[15px] text-[#1d1d1f]"
+              wordClassName={`text-[15px] ${ink ? "text-white" : "text-[#1d1d1f]"}`}
             />
           )}
         </Link>

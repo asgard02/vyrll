@@ -107,7 +107,7 @@ function UrlForm({
         <button
           type="submit"
           disabled={disabled}
-          className={`flex shrink-0 items-center justify-center gap-2 rounded-full px-6 text-sm font-semibold transition-all active:scale-[0.98] disabled:opacity-60 max-sm:rounded-2xl ${
+          className={`flex shrink-0 items-center justify-center gap-2 rounded-full px-6 text-sm font-semibold transition-[background-color,transform] duration-150 ease-out hover:-translate-y-px motion-reduce:transform-none motion-reduce:hover:translate-y-0 disabled:opacity-60 max-sm:rounded-2xl ${
             size === "large" ? "h-13" : "h-11"
           } ${
             dark

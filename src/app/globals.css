@@ -431,6 +431,58 @@ body {
   animation: float 7s ease-in-out infinite;
 }
 
+@keyframes lp-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+.lp-float {
+  animation: lp-float 4.8s ease-in-out infinite;
+}
+
+.lp-card {
+  transition: transform 160ms ease, border-color 160ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .lp-card:hover {
+    transform: translateY(-4px);
+    border-color: rgba(109, 40, 217, 0.35);
+  }
+}
+
+.lp-faq {
+  interpolate-size: allow-keywords;
+}
+.lp-faq::details-content {
+  height: 0;
+  overflow: clip;
+  transition: height 0.28s ease, content-visibility 0.28s allow-discrete;
+}
+.lp-faq[open]::details-content {
+  height: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-phone-float,
+  .lp-float,
+  .lp-fade-in,
+  .monteur-phrase {
+    animation: none;
+  }
+  .lp-card,
+  .lp-card:hover {
+    transform: none;
+    transition: border-color 160ms ease;
+  }
+  .lp-faq::details-content {
+    transition: none;
+  }
+  .stagger-parent .stagger-item {
+    opacity: 1;
+    transform: none;
+    animation: none;
+  }
+}
+
 /* Section « pain » — entrée au scroll (Safari-safe from/to) */
 .pain-section .pain-header,
 .pain-section .pain-compare,

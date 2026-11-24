@@ -15,7 +15,7 @@ export function FaqAccordion({ tone = "light" }: { tone?: "light" | "ink" }) {
       {items.map((item) => (
         <details
           key={item.q}
-          className={`group rounded-2xl border px-6 transition-colors ${
+          className={`group rounded-2xl border px-6 transition-colors lp-faq ${
             ink
               ? "border-white/12 bg-white/[0.03] hover:border-white/25"
               : "border-[#e5e5e7] bg-white shadow-[0_1px_2px_-1px_rgba(28,28,30,0.12),0_2px_5px_rgba(28,28,30,0.04)] hover:border-[#d2d2d7]"
