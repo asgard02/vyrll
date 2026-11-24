@@ -55,6 +55,8 @@ export type ClipItem = {
   cleanOrigin?: string | null;
   /** Original-aspect cut (padded) — required to recrop / retrim. */
   sourceUrl?: string;
+  /** Compact per-frame camera decisions and detector diagnostics. */
+  cameraDebugUrl?: string;
   sourceStart?: number;
   sourceEnd?: number;
   layout?: ClipEditorLayout | null;
@@ -102,6 +104,7 @@ export type StoredClipRow = {
   url?: string;
   clean_url?: string;
   source_url?: string;
+  camera_debug_url?: string;
   source_start?: number;
   source_end?: number;
   layout?: ClipEditorLayout | null;
@@ -293,6 +296,7 @@ export function mapStoredClipToItem(
         ? c.output_format
         : undefined,
     renderMode: c?.render_mode ?? undefined,
+    cameraDebugUrl: c?.camera_debug_url ?? undefined,
     splitConfidence: c?.split_confidence ?? undefined,
     scoreViral: c?.score_viral != null ? Number(c.score_viral) : undefined,
     start: c?.start != null && Number.isFinite(Number(c.start)) ? Number(c.start) : undefined,

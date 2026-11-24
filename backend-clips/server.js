@@ -80,6 +80,7 @@ import {
 } from "./youtube-download-failure.js";
 import { planWorkerWake, renderStartLine } from "./render-start.js";
 import { shouldUseSmartCrop } from "./smart-crop-policy.js";
+import { logCameraRenderFallback } from "./camera-render-trace.js";
 import {
   MONTAGE_AUTO_VERSION,
   buildDeterministicMontagePlan,
@@ -6870,6 +6871,10 @@ async function renderClipWithSubtitles(
   const pythonScript = path.join(scriptDir, "render_subtitles.py");
   const transcriptionPath = path.join(path.dirname(outputPath), `transcription-${path.basename(outputPath, ".mp4")}.json`);
   const montagePlanPath = path.join(path.dirname(outputPath), `montage-${path.basename(outputPath, ".mp4")}.json`);
+  const cameraDebugPath = path.join(
+    path.dirname(outputPath),
+    `${path.basename(outputPath, ".mp4")}.camera.json`
+  );
 
   if (!existsSync(pythonScript)) {
     throw new Error("render_subtitles.py introuvable");
@@ -6967,13 +6972,39 @@ async function renderClipWithSubtitles(
       if (talkFormat === "interview_podcast") {
         args.push("--talk-format", "interview_podcast");
       }
+      const cameraV2Mode = String(process.env.CAMERA_PIPELINE_V2 || "0").trim().toLowerCase();
+      console.log(
+        `[CAMTRACE] ${JSON.stringify({
+          stage: "server_render_plan",
+          job: getActiveJobId() || null,
+          clip: Number.isInteger(opts.clipIndex) ? opts.clipIndex : null,
+          mode_hint: renderMode,
+          format,
+          talk_format: talkFormat,
+          smart_crop: smartCrop,
+          camera_pipeline: cameraV2Mode || "v1",
+          face_positions: Boolean(facePositionsPath),
+          render_source: path.basename(sourcePath),
+          analysis_proxy: proxyForRender ? path.basename(proxyForRender) : null,
+          proxy_used_as_candidate_source: Boolean(proxyForRender && existsSync(proxyForRender)),
+        })}`
+      );
+      if (format === "9:16" && ["1", "true", "on", "active"].includes(cameraV2Mode)) {
+        args.push("--camera-pipeline-v2", "--camera-debug-output", cameraDebugPath);
+      } else if (format === "9:16" && ["shadow", "compare"].includes(cameraV2Mode)) {
+        args.push("--camera-pipeline-v2-shadow", "--camera-debug-output", cameraDebugPath);
+      }
     }
     // #region agent log
     fetch('http://127.0.0.1:7643/ingest/b37da798-c53b-4745-aa61-be4fd04389e8',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'79afaa'},body:JSON.stringify({sessionId:'79afaa',runId:'pre',hypothesisId:'D',location:'server.js:renderClipWithSubtitles',message:'python spawn layout flags',data:{renderMode,format,hasVisioFlag:args.includes('--visio-split'),hasSplitFlag:args.includes('--split-vertical'),hasFacePos:Boolean(facePositionsPath),streamStack:Boolean(streamStack)},timestamp:Date.now()})}).catch(()=>{});
     // #endregion
     if (proxyForRender && existsSync(proxyForRender)) args.push("--proxy-path", proxyForRender);
     if (cleanOutputPath) args.push("--clean-output", cleanOutputPath);
-    args.push("--out-width", String(quality.outW), "--out-height", String(quality.outH));
+    args.push(
+      "--out-width", String(quality.outW),
+      "--out-height", String(quality.outH),
+      "--plan-tier", planTier
+    );
     const hook = hookText != null ? String(hookText).trim().slice(0, 160) : "";
     if (hook) args.push("--hook-text", hook);
     args.push("--hook-style", normalizeHookStyle(opts.hookStyle));
@@ -7127,6 +7158,7 @@ async function renderClipWithSubtitles(
                   total_frames: Number(m[3]) || 0,
                   split_ratio: Number(m[4]) || 0,
                   subtitle_lines: subtitleRecord,
+                  camera_debug_path: existsSync(cameraDebugPath) ? cameraDebugPath : null,
                 }
               : {
                   effective_mode:
@@ -7143,6 +7175,7 @@ async function renderClipWithSubtitles(
                   total_frames: null,
                   split_ratio: null,
                   subtitle_lines: subtitleRecord,
+                  camera_debug_path: existsSync(cameraDebugPath) ? cameraDebugPath : null,
                 }
           );
         } else {
@@ -10247,6 +10280,14 @@ async function processLongAutoJob(ctx) {
           if (montagePlan && layoutMeta?.montage_applied !== true) montagePlan = null;
         } catch (pyErr) {
           throwIfWindowDead();
+          logCameraRenderFallback({
+            job: jobId,
+            clip: clipIdx,
+            error: pyErr,
+            requestedMode: modeMeta.render_mode,
+            hasFacePositions: Boolean(modeMeta.face_positions_path),
+            fallback: "cut_reburn_subtitles",
+          });
           console.warn(`[long-auto] render fallback clip ${i}:`, pyErr?.message);
           const fallbackMode = modeMeta.render_mode === "full_frame" ? "full_frame" : "normal";
           modeMeta = { render_mode: fallbackMode, split_confidence: null, face_positions_path: null };
@@ -10295,6 +10336,18 @@ async function processLongAutoJob(ctx) {
             console.warn(`[long-auto] clean upload failed clip ${clipIdx}:`, cleanErr?.message);
           }
         }
+        let cameraDebugUrl = null;
+        if (layoutMeta?.camera_debug_path && existsSync(layoutMeta.camera_debug_path)) {
+          try {
+            cameraDebugUrl = await uploadToR2(
+              layoutMeta.camera_debug_path,
+              `${jobId}/clip-${clipIdx}.camera.json`,
+              "application/json"
+            );
+          } catch (cameraErr) {
+            console.warn(`[long-auto] camera debug upload failed clip ${clipIdx}:`, cameraErr?.message);
+          }
+        }
         const score_viral = normalizeScoreViral(clip.score);
         const textFields = buildClipTextFields(clip, segs2, pass2);
         let sourceMeta = {};
@@ -10316,6 +10369,7 @@ async function processLongAutoJob(ctx) {
           score_viral,
           render_mode: modeMeta.render_mode,
           split_confidence: modeMeta.split_confidence,
+          ...(cameraDebugUrl ? { camera_debug_url: cameraDebugUrl } : {}),
           ...(montagePlan ? { montage_auto: publicMontagePlan(montagePlan) } : {}),
           layout: defaultEditorLayout(modeMeta.render_mode, format),
           output_format: format === "1:1" || format === "16:9" ? format : "9:16",
@@ -11761,6 +11815,7 @@ async function processJobInner(jobId, ctl = {}) {
         let modeMeta = { render_mode: "normal", split_confidence: null, face_positions_path: null };
         let hasCleanBase = false;
         let subtitleLines = null;
+        let cameraDebugPath = null;
         let montagePlan = null;
         let effectiveHook = clip.hook;
 
@@ -11864,6 +11919,7 @@ async function processJobInner(jobId, ctl = {}) {
             }
           );
           subtitleLines = layoutMeta?.subtitle_lines || null;
+          cameraDebugPath = layoutMeta?.camera_debug_path || null;
           if (montagePlan && layoutMeta?.montage_applied !== true) montagePlan = null;
           // Badge UI = rendu réel. Gate peut ouvrir split puis hybrid → 0 frame split.
           if (
@@ -11910,6 +11966,14 @@ async function processJobInner(jobId, ctl = {}) {
           clipStep(jobId, "6/8 RENDER", "fail", {
             clip: clipIdx,
             err: String(pyErr?.message || pyErr).slice(0, 160),
+          });
+          logCameraRenderFallback({
+            job: jobId,
+            clip: clipIdx,
+            error: pyErr,
+            requestedMode: modeMeta.render_mode,
+            hasFacePositions: Boolean(modeMeta.face_positions_path),
+            fallback: "cut_reburn_subtitles",
           });
           console.warn("Rendu échoué, fallback cut + reburn sous-titres:", pyErr.message);
           const fallbackMode = modeMeta.render_mode === "full_frame" ? "full_frame" : "normal";
@@ -11966,6 +12030,19 @@ async function processJobInner(jobId, ctl = {}) {
           }
         }
 
+        let cameraDebugUrl = null;
+        if (cameraDebugPath && existsSync(cameraDebugPath)) {
+          try {
+            cameraDebugUrl = await uploadToR2(
+              cameraDebugPath,
+              `${jobId}/clip-${clipIdx}.camera.json`,
+              "application/json"
+            );
+          } catch (cameraErr) {
+            console.warn(`[renderClip] camera debug upload failed clip ${clipIdx}:`, cameraErr?.message);
+          }
+        }
+
         clipsRendered++;
         setProgress(55 + Math.round((25 * clipsRendered) / clipsForRender.length));
         const score_viral = normalizeScoreViral(score);
@@ -11993,6 +12070,7 @@ async function processJobInner(jobId, ctl = {}) {
           score_viral,
           render_mode: modeMeta.render_mode,
           split_confidence: modeMeta.split_confidence,
+          ...(cameraDebugUrl ? { camera_debug_url: cameraDebugUrl } : {}),
           ...(montagePlan ? { montage_auto: publicMontagePlan(montagePlan) } : {}),
           layout: defaultEditorLayout(modeMeta.render_mode, format),
           output_format: format === "1:1" || format === "16:9" ? format : "9:16",
