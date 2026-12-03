@@ -539,6 +539,9 @@ export function ClipAgentWizard({
         : t("continue")
       : t("bestMoments");
   const source = sourceCaption(inputMode, url, uploadedFilename);
+  const lookNextHint = inputMode === "upload"
+    ? td("creation.nextHint")
+    : lookIntent.trim() ? t("lookNextHint") : t("lookNextHintBest");
   const thumb = sourceThumbSrc(inputMode, url);
   const twitch = inputMode === "url" && isValidTwitchUrl(url);
   const selectedTopics = topics.filter((topic) =>
@@ -714,7 +717,7 @@ export function ClipAgentWizard({
               {lookIntent.trim() || t("bestMoments")}
             </p>
             <p className="mt-3 text-[13px] leading-relaxed text-muted-foreground">
-              {lookIntent.trim() ? t("lookNextHint") : t("lookNextHintBest")}
+              {lookNextHint}
             </p>
             {selectedTopics.length > 0 ? (
               <ul className="mt-4 space-y-2">
@@ -740,7 +743,7 @@ export function ClipAgentWizard({
                   {lookIntent.trim() || t("bestMoments")}
                 </span>
                 <span className="text-muted-foreground">
-                  {lookIntent.trim() ? t("lookNextHint") : t("lookNextHintBest")}
+                  {lookNextHint}
                 </span>
               </p>
               <ClipLookClipControls
@@ -789,7 +792,7 @@ export function ClipAgentWizard({
                   className="flex h-11 w-full items-center justify-center gap-2 rounded-full bg-primary text-[14px] font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Scissors className="size-4" />
-                  {td("actions.generateClips")}
+                  {td(inputMode === "upload" ? "actions.findUploadMoments" : "actions.generateClips")}
                 </button>
               )}
             </div>

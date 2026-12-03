@@ -9,6 +9,7 @@ import { ClipLookFields } from "@/components/clips/ClipLookFields";
 import type { DurationRangeOption, LookTab } from "@/components/clips/ClipLookFields";
 import type { TitleStyleId } from "@/lib/title-styles";
 import { getYouTubeThumbnailFallback } from "@/lib/youtube";
+import { isWholeUploadDuration } from "@/lib/clips/upload";
 import { cn } from "@/lib/utils";
 
 export type { DurationRangeOption, LookTab };
@@ -21,6 +22,9 @@ type ClipOptionsOverlayProps = {
   onClose: () => void;
   onSubmit: (e: FormEvent) => void;
   inputMode: "url" | "upload";
+  uploadDurationSec?: number | null;
+  uploadProgress?: number | null;
+  closeDisabled?: boolean;
   uploadedFilename?: string | null;
   sourceTitle?: string | null;
   sourceThumb?: string | null;
@@ -65,6 +69,9 @@ export function ClipOptionsOverlay({
   onClose,
   onSubmit,
   inputMode,
+  uploadDurationSec = null,
+  uploadProgress,
+  closeDisabled = false,
   uploadedFilename,
   sourceTitle = null,
   sourceThumb = null,
@@ -103,6 +110,12 @@ export function ClipOptionsOverlay({
   embedded = false,
 }: ClipOptionsOverlayProps) {
   const t = useTranslations("dashboard");
+  let submitLabel = "actions.generateClips" as "actions.generateClips" | "actions.generate" | "actions.generateWholeVideo" | "actions.findUploadMoments";
+  if (inputMode === "upload") {
+    if (isWholeUploadDuration(uploadDurationSec)) submitLabel = "actions.generateWholeVideo";
+    else if (uploadDurationSec != null && uploadDurationSec > 0) submitLabel = "actions.findUploadMoments";
+    else submitLabel = "actions.generate";
+  }
   void enter;
   const [present, setPresent] = useState(open);
   const [shown, setShown] = useState(false);
@@ -158,7 +171,7 @@ export function ClipOptionsOverlay({
   if (!waitingForDuration) {
     if (sourceMissing) {
       cost = null;
-    } else if (inputMode === "url" && estimatedCreditsError) {
+    } else if ((inputMode === "url" && estimatedCreditsError) || (inputMode === "upload" && !billedLabel)) {
       cost = { tone: "neutral", text: t("source.durationUnknownCost") };
     } else if (sourceTooLongForAuto) {
       cost = { tone: "error", text: t("source.tooLong") };
@@ -170,6 +183,8 @@ export function ClipOptionsOverlay({
           remaining: creditsRemainingLabel,
         }),
       };
+    } else if (inputMode === "upload" && billedLabel) {
+      cost = { tone: "neutral", text: t("upload.estimatedCost", { cost: billedLabel }) };
     } else if (billedLabel && balanceLow && !unlimitedQuota) {
       cost = {
         tone: "neutral",
@@ -260,6 +275,7 @@ export function ClipOptionsOverlay({
         <button
           type="button"
           onClick={onClose}
+          disabled={closeDisabled}
           aria-label={t("overlay.closeAriaLabel")}
           className="shrink-0 rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
@@ -268,25 +284,27 @@ export function ClipOptionsOverlay({
       </div>
 
       <div className="min-h-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-4 py-4 [scrollbar-gutter:stable] sm:px-6">
-        <ClipLookFields
-          lookTab={lookTab}
-          onLookTabChange={onLookTabChange}
-          subtitleStyle={subtitleStyle}
-          onSubtitleStyleChange={onSubtitleStyleChange}
-          subtitlePreviewWordIdx={subtitlePreviewWordIdx}
-          titleStyle={titleStyle}
-          onTitleStyleChange={onTitleStyleChange}
-          showDuration={showDuration}
-          durationRanges={durationRanges}
-          durationRange={durationRange}
-          onDurationRangeChange={onDurationRangeChange}
-          isDurationDisabled={isDurationDisabled}
-          format={format}
-          onFormatChange={onFormatChange}
-          streamGaming={streamGaming}
-          onStreamGamingChange={onStreamGamingChange}
-          quotaExhausted={quotaExhausted}
-        />
+        <fieldset disabled={closeDisabled} className="min-w-0">
+          <ClipLookFields
+            lookTab={lookTab}
+            onLookTabChange={onLookTabChange}
+            subtitleStyle={subtitleStyle}
+            onSubtitleStyleChange={onSubtitleStyleChange}
+            subtitlePreviewWordIdx={subtitlePreviewWordIdx}
+            titleStyle={titleStyle}
+            onTitleStyleChange={onTitleStyleChange}
+            showDuration={showDuration}
+            durationRanges={durationRanges}
+            durationRange={durationRange}
+            onDurationRangeChange={onDurationRangeChange}
+            isDurationDisabled={isDurationDisabled}
+            format={format}
+            onFormatChange={onFormatChange}
+            streamGaming={streamGaming}
+            onStreamGamingChange={onStreamGamingChange}
+            quotaExhausted={quotaExhausted}
+          />
+        </fieldset>
 
         {sourceTooLongForAuto && (
           <div
@@ -346,9 +364,13 @@ export function ClipOptionsOverlay({
 
       <div className="shrink-0 border-t border-border bg-card px-4 pt-3 pb-4 sm:px-6 sm:pb-5">
         {submitStatus === "loading" ? (
-          <div className="flex h-13 items-center justify-center gap-3 text-sm text-muted-foreground">
+          <div className="flex h-13 items-center justify-center gap-3 text-sm text-muted-foreground" role="status">
             <Loader2 className="size-4 animate-spin" />
-            <span>{t("submit.generating")}</span>
+            <span>{uploadProgress === undefined
+              ? t("submit.generating")
+              : uploadProgress === null
+                ? t("upload.inProgress")
+                : t("upload.inProgressPercent", { percent: uploadProgress })}</span>
           </div>
         ) : (
           <button
@@ -357,7 +379,7 @@ export function ClipOptionsOverlay({
             className="flex h-13 w-full items-center justify-center gap-2 rounded-full bg-primary text-[14px] font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Scissors className="size-4" />
-            {t("actions.generateClips")}
+            {t(submitLabel)}
           </button>
         )}
       </div>
@@ -386,6 +408,7 @@ export function ClipOptionsOverlay({
           shown ? "opacity-100" : "opacity-0"
         )}
         aria-label={t("overlay.closeAriaLabel")}
+        disabled={closeDisabled}
         onClick={onClose}
       />
       <div className={cardClass}>{form}</div>

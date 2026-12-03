@@ -31,6 +31,7 @@ const LABELS: Record<
     deja_pret: string;
     deja_pret_masc: string;
     creation_pending: string;
+    wholeVideo: string;
     steps: string;
     clip: (clip: number, sur: number) => string;
   }
@@ -43,6 +44,7 @@ const LABELS: Record<
     deja_pret: "Déjà prête",
     deja_pret_masc: "Déjà prêt",
     creation_pending: "Création des clips…",
+    wholeVideo: "Création de la vidéo",
     steps: "Étapes",
     clip: (clip, sur) => `Clip ${clip} sur ${sur}`,
   },
@@ -54,6 +56,7 @@ const LABELS: Record<
     deja_pret: "Already ready",
     deja_pret_masc: "Already ready",
     creation_pending: "Creating the clips…",
+    wholeVideo: "Creating the video",
     steps: "Steps",
     clip: (clip, sur) => `Clip ${clip} of ${sur}`,
   },
@@ -84,7 +87,8 @@ function countAtLeastOne(value: number | null | undefined): number | null {
 /** Étape du GET vers l'état du loader. Null : garder le monteur actuel. */
 export function loaderFromEtape(
   etape: LoaderEtapeInput | undefined,
-  locale: LoaderLocale | string = "fr"
+  locale: LoaderLocale | string = "fr",
+  wholeVideoProgress?: number
 ): JobLoaderView | null {
   if (!etape) return null;
   const id = etape.id ?? null;
@@ -93,7 +97,11 @@ export function loaderFromEtape(
   if (!isLoaderStep(id) && !failed) return null;
 
   const labels = LABELS[localeOf(locale)];
-  const index = isLoaderStep(id) ? LOADER_STEP_IDS.indexOf(id) : 0;
+  const wholeVideo = wholeVideoProgress != null;
+  const stepIds: readonly LoaderStepId[] = wholeVideo
+    ? LOADER_STEP_IDS.filter((step) => step !== "reperage")
+    : LOADER_STEP_IDS;
+  const index = isLoaderStep(id) ? stepIds.indexOf(id) : 0;
   const stepId: LoaderStepId = isLoaderStep(id) ? id : "telechargement";
   const cached = etape.cache === "deja_pret" && isLoaderStep(id);
   const clip = countAtLeastOne(etape.clip);
@@ -107,9 +115,9 @@ export function loaderFromEtape(
   } else if (stepId === "creation" && shownClip != null && shownSur != null) {
     percent += 25 * (shownClip / shownSur);
   }
-  percent = Math.min(100, percent);
+  percent = wholeVideo ? Math.max(0, Math.min(99, wholeVideoProgress)) : Math.min(100, percent);
 
-  const steps = LOADER_STEP_IDS.map((step, i): JobLoaderStep => {
+  const steps = stepIds.map((step, i): JobLoaderStep => {
     let state: LoaderStepState;
     if (failed && i === index) state = "error";
     else if (i < index || (cached && i === index)) state = "done";
@@ -117,7 +125,9 @@ export function loaderFromEtape(
     else state = "upcoming";
 
     let label = labels[step];
-    if (i === index && step === "creation" && shownClip != null && shownSur != null) {
+    if (wholeVideo && step === "creation") {
+      label = labels.wholeVideo;
+    } else if (i === index && step === "creation" && shownClip != null && shownSur != null) {
       label = labels.clip(shownClip, shownSur);
     } else if (i === index && cached) {
       label = step === "telechargement" ? labels.deja_pret_masc : labels.deja_pret;

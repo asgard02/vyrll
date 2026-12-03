@@ -944,7 +944,8 @@
     "errors": {
       "durationUnavailable": "Duration unavailable (network or timeout).",
       "fileTooLarge": "File too large (max 500 MB).",
-      "unsupportedFormat": "Unsupported format. Accepted: MP4, MOV, WebM, MKV.",
+      "emptyFile": "The video file is empty.",
+      "unsupportedFormat": "Unsupported format. Accepted: MP4, MOV, WebM, MKV, AVI.",
       "uploadFailed": "Upload error.",
       "uploadNetwork": "Network error during upload.",
       "invalidUrl": "Invalid YouTube or Twitch URL.",
@@ -1002,11 +1003,14 @@
     },
     "actions": {
       "generate": "Generate",
-      "generateClips": "Generate clips"
+      "generateClips": "Generate clips",
+      "generateWholeVideo": "Generate the full video",
+      "findUploadMoments": "Find highlights"
     },
     "upload": {
       "inProgress": "Uploading…",
       "inProgressPercent": "Uploading… {percent}%",
+      "estimatedCost": "Estimated cost: {cost} credits.",
       "dragHere": "Drop your video here",
       "or": "or",
       "clickToSelect": "click to select",
@@ -1027,10 +1031,13 @@
       "back": "Back to dashboard",
       "title": "Prepare your clips",
       "subtitle": "Choose your look before selecting the moments to keep.",
+      "wholeTitle": "Prepare your video",
+      "wholeSubtitle": "Choose the format and style of your video.",
       "stepsAria": "Creation steps",
       "stepSettings": "1 Settings",
       "stepMoments": "2 Moments",
       "stepClips": "3 Clips",
+      "stepWholeVideo": "2 Video",
       "sourceLoading": "Loading video…",
       "sourceUpload": "Uploaded file",
       "sourceUntitled": "Uploaded video",

@@ -759,13 +759,16 @@ export default function ClipProjetPage({
   const isDone = job.status === "done" && clips.length > 0;
   const isProcessing = job.status === "pending" || job.status === "processing";
   const hasPartialClips = clips.length > 0 && isProcessing;
+  // Le worker annonce un seul rendu dès la transcription pour un upload entier.
+  const wholeUpload = job.url.startsWith("upload://") &&
+    job.etape?.clips_demandes === 1 && !job.etape.moments_prets_at;
   const etapeForLoader =
     renderArmed && job.etape?.id === "moments_prets"
       ? { id: "creation" as const }
       : job.etape && job.status === "error"
         ? { ...job.etape, echec: true }
         : job.etape;
-  const loaderView = loaderFromEtape(etapeForLoader, locale);
+  const loaderView = loaderFromEtape(etapeForLoader, locale, wholeUpload ? job.progress ?? 0 : undefined);
   const showFailedLoader = Boolean(loaderView?.failed) && !hasPartialClips;
   const showStepLoader = Boolean(loaderView) && isProcessing && !hasPartialClips && !showFailedLoader;
   const choosingMoments =
@@ -780,7 +783,7 @@ export default function ClipProjetPage({
     hasPartialClips,
     etape: job.etape,
   });
-  const plannedClips = plannedClipTotal({
+  const plannedClips = wholeUpload ? 1 : plannedClipTotal({
     sourceDurationSeconds: job.source_duration_seconds,
     windowStartSec: job.search_window_start_sec,
     windowEndSec: job.search_window_end_sec,
@@ -818,7 +821,9 @@ export default function ClipProjetPage({
   const styleLabel = styleId
     ? tDash(`subtitleStyles.${styleId}` as "subtitleStyles.impact")
     : null;
-  const durationChoice = clipDurationChoice(job.duration_min, job.duration_max);
+  const durationChoice = wholeUpload
+    ? clipDurationChoice(job.source_duration_seconds, job.source_duration_seconds)
+    : clipDurationChoice(job.duration_min, job.duration_max);
   const durationLabel = (() => {
     if (durationChoice == null) return null;
     switch (durationChoice.kind) {

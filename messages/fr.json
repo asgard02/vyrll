@@ -944,7 +944,8 @@
     "errors": {
       "durationUnavailable": "Durée indisponible (réseau ou délai dépassé).",
       "fileTooLarge": "Fichier trop volumineux (max 500 Mo).",
-      "unsupportedFormat": "Format non supporté. Acceptés : MP4, MOV, WebM, MKV.",
+      "emptyFile": "Le fichier vidéo est vide.",
+      "unsupportedFormat": "Format non supporté. Acceptés : MP4, MOV, WebM, MKV, AVI.",
       "uploadFailed": "Erreur lors de l'upload.",
       "uploadNetwork": "Erreur réseau lors de l'upload.",
       "invalidUrl": "URL YouTube ou Twitch invalide.",
@@ -1002,11 +1003,14 @@
     },
     "actions": {
       "generate": "Générer",
-      "generateClips": "Générer les clips"
+      "generateClips": "Générer les clips",
+      "generateWholeVideo": "Générer la vidéo entière",
+      "findUploadMoments": "Trouver les moments forts"
     },
     "upload": {
       "inProgress": "Upload en cours…",
       "inProgressPercent": "Upload en cours… {percent} %",
+      "estimatedCost": "Coût estimé : {cost} crédits.",
       "dragHere": "Glisse ta vidéo ici",
       "or": "ou",
       "clickToSelect": "clique pour sélectionner",
@@ -1027,10 +1031,13 @@
       "back": "Retour au tableau de bord",
       "title": "Prépare tes clips",
       "subtitle": "Choisis ton rendu avant de sélectionner les moments à garder.",
+      "wholeTitle": "Prépare ta vidéo",
+      "wholeSubtitle": "Choisis le format et le style de ta vidéo.",
       "stepsAria": "Étapes de création",
       "stepSettings": "1 Réglages",
       "stepMoments": "2 Moments",
       "stepClips": "3 Clips",
+      "stepWholeVideo": "2 Vidéo",
       "sourceLoading": "Chargement de la vidéo…",
       "sourceUpload": "Fichier importé",
       "sourceUntitled": "Vidéo importée",

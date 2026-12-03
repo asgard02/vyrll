@@ -63,6 +63,16 @@ describe("loaderFromEtape", () => {
     assert.equal(view?.steps[3].state, "current");
   });
 
+  it("shows the worker progress without a moment search for a full upload", () => {
+    const creation = { id: "creation", clip: 1, sur: 1 } as const;
+    const view = loaderFromEtape(creation, "fr", 55);
+    assert.equal(view?.percent, 55);
+    assert.deepEqual(view?.steps.map((step) => step.id), ["telechargement", "transcription", "creation"]);
+    assert.deepEqual(states(view!), ["done", "done", "current"]);
+    assert.equal(view?.steps[2].label, "Création de la vidéo");
+    assert.equal(loaderFromEtape(creation, "en", 80)?.steps[2].label, "Creating the video");
+  });
+
   it("raises sur to clip when the count overshoots", () => {
     const view = loaderFromEtape({ id: "creation", clip: 4, sur: 2 });
     assert.equal(view?.steps[3].label, "Clip 4 sur 4");

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FileVideo, Link2, Loader2, Scissors, Upload, X } from "lucide-react";
+import { FileVideo, Link2, Scissors, Upload, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { getYouTubeThumbnailFallback, isValidVideoUrl } from "@/lib/youtube";
 import { useTypewriterPlaceholder } from "@/lib/useTypewriterPlaceholder";
@@ -10,22 +10,15 @@ import { cn } from "@/lib/utils";
 
 export type CreateClipInputMode = "url" | "upload";
 
-export type UploadedFileState = {
-  upload_id: string;
-  duration_seconds: number;
-  filename: string;
-};
-
 type CreateClipBarProps = {
   inputMode: CreateClipInputMode;
   onInputModeChange: (mode: CreateClipInputMode) => void;
   url: string;
   onUrlChange: (url: string) => void;
-  uploadedFile: UploadedFileState | null;
+  uploadFilename: string | null;
   onClearUpload: () => void;
   onFileSelected: (file: File) => void;
-  uploadingFile: boolean;
-  uploadProgress?: number | null;
+  sourceLocked: boolean;
   onGenerate: () => void;
   generateDisabled: boolean;
   quotaExhausted: boolean;
@@ -57,11 +50,10 @@ export function CreateClipBar({
   onInputModeChange,
   url,
   onUrlChange,
-  uploadedFile,
+  uploadFilename,
   onClearUpload,
   onFileSelected,
-  uploadingFile,
-  uploadProgress = null,
+  sourceLocked,
   onGenerate,
   generateDisabled,
   quotaExhausted,
@@ -154,6 +146,7 @@ export function CreateClipBar({
         <button
           type="button"
           role="tab"
+          disabled={sourceLocked}
           aria-selected={inputMode === "url"}
           onClick={() => {
             setLocalError("");
@@ -170,6 +163,7 @@ export function CreateClipBar({
         <button
           type="button"
           role="tab"
+          disabled={sourceLocked}
           aria-selected={inputMode === "upload"}
           onClick={() => {
             setLocalError("");
@@ -188,7 +182,8 @@ export function CreateClipBar({
       <input
         ref={fileInputRef}
         type="file"
-        accept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mp4,.mov,.webm,.mkv"
+        accept="video/mp4,video/quicktime,video/webm,video/x-matroska,video/x-msvideo,.mp4,.mov,.webm,.mkv,.avi"
+        disabled={sourceLocked}
         className="sr-only"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -320,55 +315,41 @@ export function CreateClipBar({
       {inputMode === "upload" && (
         <div className="w-full">
           <div className="mb-3 min-h-9" aria-hidden />
-          {!uploadedFile ? (
-            <div
-              className={`${PILL_SHELL} ${
-                isDragOver ? "border-primary ring-4 ring-primary/8" : ""
-              } ${uploadingFile ? "pointer-events-none opacity-60" : ""}`}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragOver(true);
-              }}
-              onDragLeave={() => setIsDragOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setIsDragOver(false);
-                const file = e.dataTransfer.files?.[0];
-                if (file) onFileSelected(file);
-              }}
-            >
+          <div
+            className={cn(PILL_SHELL, isDragOver && "border-primary ring-4 ring-primary/8")}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!sourceLocked) setIsDragOver(true);
+            }}
+            onDragLeave={() => setIsDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragOver(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file && !sourceLocked) onFileSelected(file);
+            }}
+          >
+            {!uploadFilename ? (
               <button
                 type="button"
+                disabled={sourceLocked}
                 onClick={() => fileInputRef.current?.click()}
                 className="relative flex h-13 min-w-0 flex-1 items-center rounded-full px-4 text-left"
               >
-                {uploadingFile ? (
-                  <Loader2 className="size-4 shrink-0 animate-spin text-primary" />
-                ) : (
-                  <Upload className="size-4 shrink-0 text-muted-foreground" />
-                )}
+                <Upload className="size-4 shrink-0 text-muted-foreground" />
                 <span className="truncate pl-3 text-base text-muted-foreground">
-                  {uploadingFile
-                    ? uploadProgress == null
-                      ? t("upload.inProgress")
-                      : t("upload.inProgressPercent", { percent: uploadProgress })
-                    : t("upload.pillPlaceholder")}
+                  {t("upload.pillPlaceholder")}
                 </span>
               </button>
-              <button type="button" disabled className={PILL_BTN}>
-                <Scissors className="size-4" />
-                {t("actions.generate")}
-              </button>
-            </div>
-          ) : (
-            <div className={PILL_SHELL}>
+            ) : (
               <div className="flex h-13 min-w-0 flex-1 items-center gap-3 px-4">
                 <FileVideo className="size-4 shrink-0 text-muted-foreground" />
                 <p className="min-w-0 flex-1 truncate text-base text-foreground">
-                  {uploadedFile.filename}
+                  {uploadFilename}
                 </p>
                 <button
                   type="button"
+                  disabled={sourceLocked}
                   onClick={onClearUpload}
                   className="shrink-0 rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   aria-label={t("upload.clearAria")}
@@ -376,19 +357,17 @@ export function CreateClipBar({
                   <X className="size-4" />
                 </button>
               </div>
-              <button
-                type="button"
-                disabled={generateDisabled}
-                onClick={() => {
-                  if (!generateDisabled) onGenerate();
-                }}
-                className={PILL_BTN}
-              >
-                <Scissors className="size-4" />
-                {t("actions.generate")}
-              </button>
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              disabled={!uploadFilename || generateDisabled || sourceLocked}
+              onClick={onGenerate}
+              className={PILL_BTN}
+            >
+              <Scissors className="size-4" />
+              {t("actions.generate")}
+            </button>
+          </div>
         </div>
       )}
 
