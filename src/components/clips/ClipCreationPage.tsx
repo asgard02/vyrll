@@ -31,6 +31,7 @@ import {
   isValidVideoUrl,
 } from "@/lib/youtube";
 import { setPendingClipUpload, setPendingClipUrl } from "@/lib/pending-clip-url";
+import { isWholeUploadDuration, UPLOAD_CLIP_RANGE } from "@/lib/clips/upload";
 import { cn } from "@/lib/utils";
 
 const DURATION_RANGES: DurationRangeOption[] = [
@@ -159,7 +160,10 @@ export function ClipCreationPage({ source }: { source: CreationSource }) {
 
   const availableWindowSec = estimatedDurationSec ?? 0;
   const isDurationDisabled = (range: DurationRangeOption) => availableWindowSec > 0 && range.min >= availableWindowSec;
-  const currentRange = DURATION_RANGES.find((range) => range.value === durationRange) ?? DURATION_RANGES[1];
+  const wholeUpload = source.kind === "upload" && isWholeUploadDuration(source.durationSeconds);
+  const currentRange = source.kind === "upload"
+    ? UPLOAD_CLIP_RANGE
+    : DURATION_RANGES.find((range) => range.value === durationRange) ?? DURATION_RANGES[1];
   const sourceTooLong = source.kind === "url" && (estimatedTooLong || (estimatedDurationSec != null && estimatedDurationSec > AUTO_HARD_MAX_SOURCE_SEC));
   const estimatedCredits = useMemo(() => {
     if (!estimatedDurationSec || estimatedDurationSec <= 0) return null;
@@ -253,6 +257,9 @@ export function ClipCreationPage({ source }: { source: CreationSource }) {
   };
 
   const title = source.kind === "upload" ? source.filename : sourceTitle;
+  const submitLabel = wholeUpload
+    ? t("actions.generateWholeVideo")
+    : source.kind === "upload" ? t("actions.findUploadMoments") : tc("findMoments");
   const sourceLabel = source.kind === "upload" ? tc("sourceUpload") : `YouTube · ${estimatedDurationSec ? formatVideoDurationLabel(estimatedDurationSec) : tc("sourceLoading")}`;
   const sourceThumb = source.kind === "url"
     ? (() => {
@@ -265,8 +272,19 @@ export function ClipCreationPage({ source }: { source: CreationSource }) {
     <form onSubmit={handleSubmit} className="mx-auto w-full max-w-6xl px-4 py-6 pb-12 sm:px-7 sm:py-9 lg:px-10">
       <button type="button" onClick={changeSource} className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"><ArrowLeft className="size-4" />{tc("back")}</button>
       <div className="mt-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-        <div><h1 className="text-3xl font-semibold tracking-[-0.035em] text-foreground sm:text-4xl">{tc("title")}</h1><p className="mt-2 text-sm text-muted-foreground sm:text-base">{tc("subtitle")}</p></div>
-        <ol className="flex items-center gap-2 text-xs text-muted-foreground" aria-label={tc("stepsAria")}><li className="font-semibold text-foreground">{tc("stepSettings")}</li><ChevronRight className="size-3" /><li>{tc("stepMoments")}</li><ChevronRight className="size-3" /><li>{tc("stepClips")}</li></ol>
+        <div>
+          <h1 className="text-3xl font-semibold tracking-[-0.035em] text-foreground sm:text-4xl">{tc(wholeUpload ? "wholeTitle" : "title")}</h1>
+          <p className="mt-2 text-sm text-muted-foreground sm:text-base">{tc(wholeUpload ? "wholeSubtitle" : "subtitle")}</p>
+        </div>
+        <ol className="flex items-center gap-2 text-xs text-muted-foreground" aria-label={tc("stepsAria")}>
+          <li className="font-semibold text-foreground">{tc("stepSettings")}</li>
+          <ChevronRight className="size-3" />
+          {wholeUpload ? <li>{tc("stepWholeVideo")}</li> : <>
+            <li>{tc("stepMoments")}</li>
+            <ChevronRight className="size-3" />
+            <li>{tc("stepClips")}</li>
+          </>}
+        </ol>
       </div>
 
       <section className="mt-6 flex items-center gap-3 rounded-2xl border border-border bg-card p-3 sm:p-4">
@@ -286,7 +304,7 @@ export function ClipCreationPage({ source }: { source: CreationSource }) {
         </div>
 
         <aside className="lg:sticky lg:top-5 lg:self-start"><section className="rounded-2xl border border-border bg-card p-4 sm:p-5"><div className="flex items-center justify-between"><h2 className="font-semibold tracking-tight text-foreground">{tc("preview.title")}</h2><span className="rounded-full bg-muted px-2 py-1 text-[10px] font-medium text-muted-foreground">{tc("preview.mock")}</span></div><div className={cn("relative mt-4 aspect-[9/12] overflow-hidden rounded-xl bg-muted sm:aspect-video lg:aspect-[9/12]", format === "1:1" && "aspect-square sm:aspect-square lg:aspect-square")}><CameraArtwork single={!cameraEnabled} /><span className="absolute top-3 left-3 rounded-md bg-black/60 px-2 py-1 text-[10px] text-white">{format}</span><span className="absolute right-[9%] bottom-[16%] left-[9%] text-center text-base font-black leading-tight text-white [text-shadow:2px_2px_0_#000,-1px_-1px_0_#000]">{lookTab === "titles" ? tc("preview.titleText") : tc("preview.captionText")}</span></div><div className="mt-4 flex gap-2 text-xs leading-relaxed text-muted-foreground"><span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary"><Check className="size-3" /></span><p>{tc("preview.description")}</p></div></section>
-          <div className="mt-4 rounded-2xl border border-border bg-card p-4"><p className="text-xs leading-relaxed text-muted-foreground">{tc("nextHint")}</p>{(sourceTooLong || sourceMissing || insufficientCredits || quotaExhausted || submitError) && <div className="mt-3 flex gap-2 rounded-xl bg-destructive/10 p-3 text-xs leading-relaxed text-destructive" role="alert"><AlertTriangle className="mt-0.5 size-4 shrink-0" /><span>{submitError || (sourceTooLong ? t("clipMode.twitchTooLongBannerBody") : sourceMissing ? t("source.notFound") : quotaExhausted ? t("errors.quotaExhausted") : t("errors.insufficientCredits", { needed: formatBillingDuration(estimatedCredits ?? 0), remaining: formatBillingDuration(Math.max(0, limit - used)) }))}</span></div>}{insufficientCredits && <Link href={APP_PLANS_HREF} className="mt-2 inline-block text-xs font-semibold text-primary hover:underline">{t("errors.insufficientCreditsUpgrade")}</Link>}<button type="submit" disabled={submitDisabled || submitStatus === "loading"} className="mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">{submitStatus === "loading" ? <Loader2 className="size-4 animate-spin" /> : <Clapperboard className="size-4" />}{submitStatus === "loading" ? t("submit.generating") : tc("findMoments")}<ArrowRight className="size-4" /></button><p className="mt-3 text-center text-[11px] leading-relaxed text-muted-foreground">{tc("noRenderYet")}</p></div>
+          <div className="mt-4 rounded-2xl border border-border bg-card p-4">{!wholeUpload && <p className="text-xs leading-relaxed text-muted-foreground">{tc("nextHint")}</p>}{(sourceTooLong || sourceMissing || insufficientCredits || quotaExhausted || submitError) && <div className="mt-3 flex gap-2 rounded-xl bg-destructive/10 p-3 text-xs leading-relaxed text-destructive" role="alert"><AlertTriangle className="mt-0.5 size-4 shrink-0" /><span>{submitError || (sourceTooLong ? t("clipMode.twitchTooLongBannerBody") : sourceMissing ? t("source.notFound") : quotaExhausted ? t("errors.quotaExhausted") : t("errors.insufficientCredits", { needed: formatBillingDuration(estimatedCredits ?? 0), remaining: formatBillingDuration(Math.max(0, limit - used)) }))}</span></div>}{insufficientCredits && <Link href={APP_PLANS_HREF} className="mt-2 inline-block text-xs font-semibold text-primary hover:underline">{t("errors.insufficientCreditsUpgrade")}</Link>}<button type="submit" disabled={submitDisabled || submitStatus === "loading"} className="mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">{submitStatus === "loading" ? <Loader2 className="size-4 animate-spin" /> : <Clapperboard className="size-4" />}{submitStatus === "loading" ? t("submit.generating") : submitLabel}<ArrowRight className="size-4" /></button>{source.kind === "url" && <p className="mt-3 text-center text-[11px] leading-relaxed text-muted-foreground">{tc("noRenderYet")}</p>}</div>
         </aside>
       </div>
       <CameraExampleDialog open={exampleOpen} onClose={() => setExampleOpen(false)} />

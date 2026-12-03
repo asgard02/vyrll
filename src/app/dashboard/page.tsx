@@ -34,7 +34,9 @@ import { APP_PLANS_HREF } from "@/lib/app-hrefs";
 import { SUBTITLE_PREVIEW_WORD_COUNT } from "@/components/clips/ClipLookFields";
 import { AUTO_HARD_MAX_SOURCE_SEC } from "@/lib/clip-manual-range";
 import { DEFAULT_TITLE_STYLE, type TitleStyleId } from "@/lib/title-styles";
-import { consumePendingClipUrl, consumePendingClipUpload } from "@/lib/pending-clip-url";
+import { consumePendingClipUrl, consumePendingClipUpload, type PendingClipUpload } from "@/lib/pending-clip-url";
+import { isWholeUploadDuration, UPLOAD_CLIP_RANGE } from "@/lib/clips/upload";
+import { ClipUploadError, readLocalVideoDuration, uploadClipFile } from "@/lib/clips/upload-client";
 
 // Plages de durée (pas de coupe en plein milieu de phrase)
 const DURATION_RANGES = [
@@ -46,31 +48,11 @@ const DURATION_RANGES = [
 
 const POLL_INTERVAL_MS = 6000; // 6s — jobs longs (Whisper, ffmpeg) = moins de requêtes
 
-function putFileToR2(
-  url: string,
-  file: File,
-  contentType: string,
-  onProgress: (percent: number) => void
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("PUT", url);
-    xhr.setRequestHeader("Content-Type", contentType);
-    xhr.upload.onprogress = (event) => {
-      if (!event.lengthComputable || event.total <= 0) return;
-      onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
-    };
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) resolve();
-      else reject(new Error(`PUT ${xhr.status}`));
-    };
-    xhr.onerror = () => reject(new Error("network"));
-    xhr.onabort = () => reject(new Error("abort"));
-    xhr.send(file);
-  });
-}
 const CLIP_AGENT_ENABLED = isClipAgentEnabled();
 
+type UploadSource =
+  | { kind: "local"; file: File; durationSeconds: number | null; stored: PendingClipUpload | null }
+  | { kind: "stored"; stored: PendingClipUpload };
 
 type JobStatus = "pending" | "processing" | "done" | "error";
 
@@ -152,13 +134,8 @@ export default function DashboardPage() {
   /** Vrai une fois que l’estimation de durée de l’URL en cours est terminée. */
   const [sourceLookupDone, setSourceLookupDone] = useState(false);
   const [inputMode, setInputMode] = useState<"url" | "upload">("url");
-  const [uploadedFile, setUploadedFile] = useState<{
-    upload_id: string;
-    duration_seconds: number;
-    filename: string;
-  } | null>(null);
-  const [uploadingFile, setUploadingFile] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadSource, setUploadSource] = useState<UploadSource | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>();
   const [uploadError, setUploadError] = useState("");
   const [clipOptionsOpen, setClipOptionsOpen] = useState(false);
   const [clipOverlayEnter, setClipOverlayEnter] = useState(false);
@@ -169,6 +146,7 @@ export default function DashboardPage() {
   const [clipAgentEnter, setClipAgentEnter] = useState(false);
   const prevUrlValidRef = useRef(false);
   const uploadOpenedOverlayRef = useRef(false);
+  const submitInFlightRef = useRef(false);
   const analyzeJobIdsRef = useRef(new Set<string>());
 
   const discardSessionAnalyzeJobs = useCallback(() => {
@@ -181,10 +159,25 @@ export default function DashboardPage() {
     }
   }, []);
 
-  const effectiveDurationSec =
-    inputMode === "upload" && uploadedFile
-      ? uploadedFile.duration_seconds
-      : estimatedDurationSec;
+  const localFile = uploadSource?.kind === "local" ? uploadSource.file : null;
+  const storedUpload = uploadSource?.stored;
+  const uploadFilename = localFile?.name ?? storedUpload?.filename ?? null;
+  const uploadDurationSec = storedUpload?.duration_seconds ??
+    (uploadSource?.kind === "local" ? uploadSource.durationSeconds : null);
+  const effectiveDurationSec = inputMode === "upload" ? uploadDurationSec : estimatedDurationSec;
+  const wholeUpload = inputMode === "upload" && isWholeUploadDuration(uploadDurationSec);
+  const useClipAgent = CLIP_AGENT_ENABLED &&
+    (inputMode === "url" || (uploadSource?.kind === "stored" && !wholeUpload));
+  const uploadLaunchPending = inputMode === "upload" && submitStatus === "loading";
+
+  useEffect(() => {
+    if (!localFile) return;
+    return readLocalVideoDuration(localFile, (durationSeconds) => {
+      setUploadSource((current) => current?.kind === "local" && current.file === localFile
+        ? { ...current, durationSeconds }
+        : current);
+    });
+  }, [localFile]);
 
   /** Durée réellement disponible pour générer des clips. */
   const availableWindowSec = useMemo(() => effectiveDurationSec ?? 0, [effectiveDurationSec]);
@@ -197,16 +190,17 @@ export default function DashboardPage() {
 
   // Auto-sélectionne la meilleure option quand la fenêtre change et que l'option courante devient invalide.
   useEffect(() => {
-    if (availableWindowSec <= 0) return;
+    if (inputMode !== "url" || availableWindowSec <= 0) return;
     const current = DURATION_RANGES.find((d) => d.value === durationRange);
     if (current && !isDurationDisabled(current)) return;
     const best = DURATION_RANGES.find((d) => !isDurationDisabled(d));
     if (best) setDurationRange(best.value);
-  }, [availableWindowSec, durationRange, isDurationDisabled]);
+  }, [availableWindowSec, durationRange, inputMode, isDurationDisabled]);
 
   /** Crédits dérivés localement (pas de re-fetch à chaque mouvement de timeline). */
   const estimatedCreditsDisplay = useMemo(() => {
     if (effectiveDurationSec == null || effectiveDurationSec <= 0) return null;
+    if (inputMode === "upload") return creditsForAutoMode(Math.round(effectiveDurationSec));
     if (estimatedLongAuto) {
       const durationMaxSec =
         DURATION_RANGES.find((r) => r.value === durationRange)?.max ?? 60;
@@ -217,7 +211,7 @@ export default function DashboardPage() {
       });
     }
     return creditsForAutoMode(effectiveDurationSec);
-  }, [effectiveDurationSec, estimatedLongAuto, durationRange, profile?.plan]);
+  }, [effectiveDurationSec, estimatedLongAuto, durationRange, inputMode, profile?.plan]);
 
   const sourceTooLongForAuto =
     inputMode !== "upload" &&
@@ -316,20 +310,20 @@ export default function DashboardPage() {
       uploadOpenedOverlayRef.current = false;
       const valid = isValidVideoUrl(url.trim());
       if (valid && !prevUrlValidRef.current) {
-        if (CLIP_AGENT_ENABLED) setClipAgentOpen(true);
+        if (useClipAgent) setClipAgentOpen(true);
         else setClipOptionsOpen(true);
       }
       prevUrlValidRef.current = valid;
     } else {
       prevUrlValidRef.current = false;
-      if (inputMode === "upload" && uploadedFile && !uploadOpenedOverlayRef.current) {
-        if (CLIP_AGENT_ENABLED) setClipAgentOpen(true);
+      if (uploadSource && !uploadOpenedOverlayRef.current) {
+        if (useClipAgent) setClipAgentOpen(true);
         else setClipOptionsOpen(true);
         uploadOpenedOverlayRef.current = true;
       }
-      if (!uploadedFile) uploadOpenedOverlayRef.current = false;
+      if (!uploadSource) uploadOpenedOverlayRef.current = false;
     }
-  }, [profile, inputMode, url, uploadedFile]);
+  }, [profile, inputMode, url, uploadSource, useClipAgent]);
 
   useEffect(() => {
     if (!clipAgentOpen) {
@@ -352,11 +346,11 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!clipOptionsOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setClipOptionsOpen(false);
+      if (e.key === "Escape" && !(inputMode === "upload" && submitInFlightRef.current)) setClipOptionsOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [clipOptionsOpen]);
+  }, [clipOptionsOpen, inputMode]);
 
   useEffect(() => {
     if (inputMode !== "url") {
@@ -408,13 +402,13 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!clipOptionsOpen && !clipAgentOpen) return;
-    const ok = inputMode === "url" ? isValidVideoUrl(url.trim()) : !!uploadedFile;
+    const ok = inputMode === "url" ? isValidVideoUrl(url.trim()) : !!uploadSource;
     if (!ok) {
       setClipOptionsOpen(false);
       discardSessionAnalyzeJobs();
       setClipAgentOpen(false);
     }
-  }, [clipOptionsOpen, clipAgentOpen, inputMode, url, uploadedFile, discardSessionAnalyzeJobs]);
+  }, [clipOptionsOpen, clipAgentOpen, inputMode, url, uploadSource, discardSessionAnalyzeJobs]);
 
   const fetchHistory = useCallback(async () => {
     try {
@@ -475,13 +469,9 @@ export default function DashboardPage() {
       setInputMode("upload");
       setUrl("");
       if ("modeOnly" in pendingUpload && pendingUpload.modeOnly) {
-        setUploadedFile(null);
+        setUploadSource(null);
       } else if ("upload_id" in pendingUpload) {
-        setUploadedFile({
-          upload_id: pendingUpload.upload_id,
-          duration_seconds: pendingUpload.duration_seconds,
-          filename: pendingUpload.filename,
-        });
+        setUploadSource({ kind: "stored", stored: pendingUpload });
       }
       return;
     }
@@ -638,102 +628,37 @@ export default function DashboardPage() {
     });
   }, [activeJobs, history]);
 
-  const handleFileUpload = async (file: File) => {
-    if (uploadingFile) return;
+  const selectUploadFile = (file: File) => {
+    if (submitInFlightRef.current) return;
+    if (file.size === 0) {
+      setUploadError(t("errors.emptyFile"));
+      return;
+    }
     const maxSize = 500 * 1024 * 1024;
     if (file.size > maxSize) {
       setUploadError(t("errors.fileTooLarge"));
       return;
     }
     const allowedTypes = ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/x-msvideo"];
-    if (!allowedTypes.includes(file.type) && !file.name.match(/\.(mp4|mov|webm|mkv|avi)$/i)) {
+    if (!allowedTypes.includes(file.type) && !/\.(mp4|mov|webm|mkv|avi)$/i.test(file.name)) {
       setUploadError(t("errors.unsupportedFormat"));
       return;
     }
-    setUploadingFile(true);
-    setUploadProgress(null);
     setUploadError("");
-    setUploadedFile(null);
-    try {
-      const presignRes = await fetch("/api/clips/upload/presign", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          filename: file.name,
-          content_type: file.type,
-          size: file.size,
-        }),
-      });
-      const presign = await presignRes.json().catch(() => ({}));
-      if (!presignRes.ok && presign.direct === false) {
-        await uploadViaProxy(file);
-        return;
-      }
-      if (!presignRes.ok || !presign.upload_url || !presign.upload_id) {
-        setUploadError(presign.error ?? t("errors.uploadFailed"));
-        return;
-      }
-      try {
-        await putFileToR2(presign.upload_url, file, presign.content_type || file.type || "video/mp4", (pct) => {
-          setUploadProgress(pct);
-        });
-      } catch (putErr) {
-        const msg = putErr instanceof Error ? putErr.message : "";
-        // CORS manquant ou réseau : le proxy multipart reste le filet (dev sans règle R2).
-        if (msg === "network") {
-          setUploadProgress(null);
-          await uploadViaProxy(file);
-          return;
-        }
-        throw putErr;
-      }
-      const completeRes = await fetch("/api/clips/upload/complete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ upload_id: presign.upload_id }),
-      });
-      const data = await completeRes.json().catch(() => ({}));
-      if (!completeRes.ok) {
-        setUploadError(data.error ?? t("errors.uploadFailed"));
-        return;
-      }
-      setUploadedFile({
-        upload_id: data.upload_id,
-        duration_seconds: data.duration_seconds,
-        filename: file.name,
-      });
-    } catch {
-      setUploadError(t("errors.uploadNetwork"));
-    } finally {
-      setUploadingFile(false);
-      setUploadProgress(null);
-    }
-  };
-
-  const uploadViaProxy = async (file: File) => {
-    const formData = new FormData();
-    formData.append("video", file);
-    const res = await fetch("/api/clips/upload", { method: "POST", body: formData });
-    const data = await res.json();
-    if (!res.ok) {
-      setUploadError(data.error ?? t("errors.uploadFailed"));
-      return;
-    }
-    setUploadedFile({
-      upload_id: data.upload_id,
-      duration_seconds: data.duration_seconds,
-      filename: file.name,
-    });
+    setSubmitError("");
+    uploadOpenedOverlayRef.current = false;
+    setUploadSource({ kind: "local", file, durationSeconds: null, stored: null });
   };
 
   const handleSubmit = async (e: React.FormEvent, agentIntent?: string) => {
     e.preventDefault();
+    if (submitInFlightRef.current) return;
 
     const isUploadMode = inputMode === "upload";
     const trimmed = url.trim();
 
     if (isUploadMode) {
-      if (!uploadedFile) return;
+      if (!uploadSource) return;
     } else {
       if (!trimmed) return;
       if (!isValidVideoUrl(trimmed)) {
@@ -769,7 +694,7 @@ export default function DashboardPage() {
       setSubmitStatus("error");
       return;
     }
-    if (limit > 0 && limit !== -1 && creditsNeeded > 0 && used + creditsNeeded > limit) {
+    if ((!isUploadMode || storedUpload) && limit > 0 && limit !== -1 && creditsNeeded > 0 && used + creditsNeeded > limit) {
       setSubmitError(
         t("errors.insufficientCredits", {
           needed: formatCreditCount(creditsNeeded, locale),
@@ -779,12 +704,34 @@ export default function DashboardPage() {
       setSubmitStatus("error");
       return;
     }
+    submitInFlightRef.current = true;
     setSubmitError("");
     setSubmitStatus("loading");
     try {
+      let readyUpload = storedUpload;
+      if (isUploadMode && localFile && !readyUpload) {
+        setUploadProgress(null);
+        try {
+          const uploaded = await uploadClipFile(localFile, setUploadProgress);
+          readyUpload = uploaded;
+          setUploadSource((current) => current?.kind === "local" && current.file === localFile
+            ? { ...current, stored: uploaded }
+            : current);
+        } catch (error) {
+          setSubmitError(error instanceof ClipUploadError
+            ? error.message || t("errors.uploadFailed")
+            : t("errors.uploadNetwork"));
+          setSubmitStatus("error");
+          return;
+        } finally {
+          setUploadProgress(undefined);
+        }
+      }
+
+      const targetRange = isUploadMode ? UPLOAD_CLIP_RANGE : DURATION_RANGES.find((r) => r.value === durationRange);
       const payload: Record<string, unknown> = {
-        duration_min: DURATION_RANGES.find((r) => r.value === durationRange)?.min ?? 30,
-        duration_max: DURATION_RANGES.find((r) => r.value === durationRange)?.max ?? 60,
+        duration_min: targetRange?.min ?? 30,
+        duration_max: targetRange?.max ?? 60,
         format,
         style: subtitleStyle,
         hook_style: titleStyle,
@@ -794,9 +741,10 @@ export default function DashboardPage() {
       const intent = typeof agentIntent === "string" ? agentIntent.trim() : "";
       if (intent) payload.agent_intent = intent.slice(0, 500);
 
-      if (isUploadMode && uploadedFile) {
-        payload.upload_id = uploadedFile.upload_id;
-        payload.filename = uploadedFile.filename;
+      if (isUploadMode) {
+        if (!readyUpload) throw new Error("Missing uploaded source");
+        payload.upload_id = readyUpload.upload_id;
+        payload.filename = readyUpload.filename;
       } else {
         payload.url = trimmed;
       }
@@ -812,8 +760,8 @@ export default function DashboardPage() {
         setSubmitStatus("error");
         return;
       }
-      const displayUrl = isUploadMode && uploadedFile
-        ? `upload://${uploadedFile.filename}`
+      const displayUrl = isUploadMode && readyUpload
+        ? `upload://${readyUpload.filename}`
         : trimmed;
       setActiveJobs((prev) => [
         ...prev,
@@ -824,12 +772,14 @@ export default function DashboardPage() {
       discardSessionAnalyzeJobs();
       setClipAgentOpen(false);
       setUrl("");
-      setUploadedFile(null);
+      setUploadSource(null);
       // Petit délai pour laisser le temps à la DB d’être à jour avant le refresh
       setTimeout(() => fetchHistory(), 400);
     } catch {
       setSubmitError(t("errors.network"));
       setSubmitStatus("error");
+    } finally {
+      submitInFlightRef.current = false;
     }
   };
 
@@ -857,6 +807,7 @@ export default function DashboardPage() {
   const quotaLow = creditsStatus === "low";
   const creditsNeededForSubmit = estimatedCreditsDisplay ?? 0;
   const insufficientCreditsForJob =
+    (inputMode !== "upload" || Boolean(storedUpload)) &&
     limit > 0 &&
     limit !== -1 &&
     creditsNeededForSubmit > 0 &&
@@ -883,7 +834,7 @@ export default function DashboardPage() {
 
   const canOpenClipOptions =
     !quotaExhausted &&
-    (inputMode === "url" ? isValidVideoUrl(url.trim()) : !!uploadedFile);
+    (inputMode === "url" ? isValidVideoUrl(url.trim()) : !!uploadSource);
 
   const unlimitedQuota = limit < 0 || limit === -1;
   const billedLabel =
@@ -935,13 +886,12 @@ export default function DashboardPage() {
     (urlIsValid && (sourceTooLongForAuto || insufficientCreditsForJob || sourceMissing));
 
   const acceptReusedLink = (raw: string) => {
+    if (inputMode === "upload" && submitInFlightRef.current) return;
     const next = reusableProjectUrl(raw);
     if (!next) return;
     setInputMode("url");
-    setUploadedFile(null);
+    setUploadSource(null);
     setUploadError("");
-    setUploadingFile(false);
-    setUploadProgress(null);
     setSubmitError("");
     setUrl(next);
     if (quotaExhausted) return;
@@ -953,29 +903,30 @@ export default function DashboardPage() {
     <AppShell activeItem="accueil">
         <main
           className={`flex w-full min-w-0 flex-1 flex-col overflow-x-hidden ${
-            CLIP_AGENT_ENABLED && clipAgentOpen
+            useClipAgent && clipAgentOpen
               ? "min-h-0 overflow-hidden p-0"
               : "px-6 pb-14 pt-6 sm:px-8"
           }`}
         >
-          {CLIP_AGENT_ENABLED && clipAgentOpen ? (
+          {useClipAgent && clipAgentOpen ? (
             <div className="mx-auto flex min-h-0 w-full max-w-[1560px] flex-1 flex-col overflow-hidden px-3 pb-3 pt-2 sm:px-5 sm:pb-4 lg:px-6">
             <ClipAgentWizard
               key={
                 inputMode === "upload"
-                  ? uploadedFile?.upload_id ?? "upload"
+                  ? storedUpload?.upload_id ?? "upload"
                   : url.trim()
               }
               open={clipAgentOpen}
               enter={clipAgentEnter}
               onClose={() => {
+                if (inputMode === "upload" && submitInFlightRef.current) return;
                 discardSessionAnalyzeJobs();
                 setClipAgentOpen(false);
               }}
               inputMode={inputMode}
               url={url}
-              uploadId={uploadedFile?.upload_id ?? null}
-              uploadedFilename={uploadedFile?.filename ?? null}
+              uploadId={storedUpload?.upload_id ?? null}
+              uploadedFilename={uploadFilename}
               onAnalyzeJob={(jobId) => {
                 if (jobId) analyzeJobIdsRef.current.add(jobId);
               }}
@@ -1043,12 +994,12 @@ export default function DashboardPage() {
               <CreateClipBar
                 inputMode={inputMode}
                 onInputModeChange={(mode) => {
+                  if (inputMode === "upload" && submitInFlightRef.current) return;
                   setInputMode(mode);
                   if (mode === "url") {
-                    setUploadedFile(null);
+                    setUploadSource(null);
                     setUploadError("");
-                    setUploadingFile(false);
-                    setUploadProgress(null);
+                    setSubmitError("");
                   } else {
                     setUrl("");
                     setSubmitError("");
@@ -1062,21 +1013,20 @@ export default function DashboardPage() {
                   setUrl(next);
                   setSubmitError("");
                 }}
-                uploadedFile={uploadedFile}
+                uploadFilename={uploadFilename}
                 onClearUpload={() => {
-                  setUploadedFile(null);
+                  if (submitInFlightRef.current) return;
+                  setUploadSource(null);
                   setUploadError("");
+                  setSubmitError("");
                 }}
-                onFileSelected={(file) => {
-                  void handleFileUpload(file);
-                }}
-                uploadingFile={uploadingFile}
-                uploadProgress={uploadProgress}
+                onFileSelected={selectUploadFile}
+                sourceLocked={uploadLaunchPending}
                 onGenerate={() => {
-                  if (CLIP_AGENT_ENABLED) setClipAgentOpen(true);
+                  if (useClipAgent) setClipAgentOpen(true);
                   else setClipOptionsOpen(true);
                 }}
-                generateDisabled={!canOpenClipOptions || quotaExhausted || generateBlocked}
+                generateDisabled={!canOpenClipOptions || uploadLaunchPending || quotaExhausted || generateBlocked}
                 quotaExhausted={quotaExhausted}
                 submitError={submitError}
                 uploadError={uploadError}
@@ -1134,14 +1084,19 @@ export default function DashboardPage() {
           )}
         </main>
 
-      {!CLIP_AGENT_ENABLED && (
+      {!useClipAgent && (
       <ClipOptionsOverlay
         open={clipOptionsOpen}
         enter={clipOverlayEnter}
-        onClose={() => setClipOptionsOpen(false)}
+        onClose={() => {
+          if (inputMode !== "upload" || !submitInFlightRef.current) setClipOptionsOpen(false);
+        }}
         onSubmit={handleSubmit}
         inputMode={inputMode}
-        uploadedFilename={uploadedFile?.filename ?? null}
+        uploadDurationSec={uploadDurationSec}
+        uploadedFilename={uploadFilename}
+        uploadProgress={uploadProgress}
+        closeDisabled={uploadLaunchPending}
         sourceTitle={sourceTitle}
         sourceThumb={sourceThumb}
         sourceTitleLoading={sourceTitleLoading}

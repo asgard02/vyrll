@@ -126,6 +126,7 @@ import {
   acquireWhisperSlot,
 } from "./whisper-retry.js";
 import { patchClipJobAtIndex } from "./clip-patch.js";
+import { isWholeUploadDuration, UPLOAD_CLIP_RANGE } from "./upload-clips.js";
 import {
   hasMomentsChoisis,
   mergePipelineState,
@@ -10613,6 +10614,7 @@ async function processJobInner(jobId, ctl = {}) {
     const subtitleLineMode = await resolveSubtitleLineMode(job.frontend_job_id);
 
     const isUpload = job.source === "upload";
+    const isNewAutoUpload = isUpload && mode === "auto" && !job.analyze_only && !job.resume_render;
     let subtitleLangInfo = await resolveSubtitleLanguageForJob(job);
     let subtitleLanguage = subtitleLangInfo.language || null;
     if (subtitleLanguage) {
@@ -10650,15 +10652,16 @@ async function processJobInner(jobId, ctl = {}) {
       } else if (r2Key) {
         console.log(`[processJob] download upload from R2 → ${r2Key}`);
         await downloadFromR2(r2Key, destVideo);
-        if (job.source_duration_seconds) {
+        if (!isNewAutoUpload && job.source_duration_seconds) {
           dur = Number(job.source_duration_seconds);
         } else {
-          try {
-            const meta = await getJsonFromR2(`uploads/${job.upload_id}/meta.json`);
-            dur = Number(meta?.duration) || (await getLocalVideoDuration(destVideo));
-          } catch {
-            dur = await getLocalVideoDuration(destVideo);
-          }
+          // La durée stockée dans la ligne du job est arrondie pour la facturation.
+          const metaKey = r2Key.replace(/\/[^/]+$/, "/meta.json");
+          const meta = uploadInfo ?? (await getJsonFromR2(metaKey).catch(() => null));
+          const exactDuration = Number(meta?.duration);
+          dur = Number.isFinite(exactDuration) && exactDuration > 0
+            ? exactDuration
+            : await getLocalVideoDuration(destVideo);
         }
       } else {
         setError("UPLOAD_EXPIRED");
@@ -10698,8 +10701,11 @@ async function processJobInner(jobId, ctl = {}) {
       return;
     }
 
-    let durationMin = job.duration_min ?? Math.round((job.duration_max ?? 60) * 0.5);
-    let durationMax = job.duration_max ?? job.duration ?? 60;
+    const renderWholeUpload = isNewAutoUpload && isWholeUploadDuration(dur);
+    let durationMin = isNewAutoUpload
+      ? UPLOAD_CLIP_RANGE.min
+      : job.duration_min ?? Math.round((job.duration_max ?? 60) * 0.5);
+    let durationMax = isNewAutoUpload ? UPLOAD_CLIP_RANGE.max : job.duration_max ?? job.duration ?? 60;
 
     // ── Mode manuel : TOUJOURS télécharger uniquement la section [ws-margin, we+margin].
     // Jamais de full download URL en manuel — même si la fenêtre couvre presque toute la source.
@@ -10918,7 +10924,10 @@ async function processJobInner(jobId, ctl = {}) {
       await noteJobEtape(
         job,
         jobId,
-        stepPatch("transcription", { cache: transcriptionReady ? "deja_pret" : null })
+        stepPatch("transcription", {
+          cache: transcriptionReady ? "deja_pret" : null,
+          ...(renderWholeUpload ? { clips_demandes: 1 } : {}),
+        })
       );
       let transcription = transcriptionReady ? looked.transcription : null;
       if (transcription && useSegmentDownload && whisperTimelineOriginSec) {
@@ -11066,7 +11075,7 @@ async function processJobInner(jobId, ctl = {}) {
         `[processJob] clip budget profile=${clipProfile} plan=${job.plan || "free"} tier=${planTier} effectiveSec=${Math.round(effectiveSec)} clipsMax=${clipsMax} momentsMax=${momentsMax} source=${isUpload ? "upload" : "url"}`
       );
 
-      clipStep(jobId, "5/8 MOMENTS", "start", { ingest: false });
+      if (!renderWholeUpload) clipStep(jobId, "5/8 MOMENTS", "start", { ingest: false });
 
       // GPT talk_format en parallèle du visuel : 3 extraits 720p, pas le proxy 10 min.
       const talkFormatPromise = isStreamFamily
@@ -11085,30 +11094,29 @@ async function processJobInner(jobId, ctl = {}) {
 
       setProgress(45);
 
-      /** Indices de segments qui chevauchent [startSec, endSec] (métadonnées / split). */
-      const segmentIndexesForWindow = (startSec, endSec) => {
-        let iStart = 0;
-        let iEnd = Math.max(0, segmentsForMoments.length - 1);
-        for (let i = 0; i < segmentsForMoments.length; i++) {
-          if (segmentsForMoments[i].end > startSec) {
-            iStart = i;
-            break;
-          }
-        }
-        for (let i = segmentsForMoments.length - 1; i >= 0; i--) {
-          if (segmentsForMoments[i].start < endSec) {
-            iEnd = i;
-            break;
-          }
-        }
-        if (iEnd < iStart) iEnd = iStart;
-        return { iStart, iEnd };
+      const buildWholeSourceClip = async (end) => {
+        const start = 0;
+        const iStart = Math.max(0, segmentsForMoments.findIndex((segment) => segment.end > start));
+        const lastIndex = segmentsForMoments.findLastIndex((segment) => segment.start < end);
+        const iEnd = lastIndex < 0 ? segmentsForMoments.length - 1 : Math.max(iStart, lastIndex);
+        return {
+          iStart,
+          iEnd,
+          start,
+          end,
+          score: 10,
+          type: "source_clip",
+          hook: await generateHookForClip(segmentsForMoments, start, end),
+        };
       };
 
       const validClips = [];
-      const clipsDemandes = clipWantCount(clipDetectPlan(job, momentsMax), clipsMax);
+      const clipsDemandes = renderWholeUpload ? 1 : clipWantCount(clipDetectPlan(job, momentsMax), clipsMax);
       if (job.resume_render) {
         validClips.push(...clipsFromChosenMoments(segmentsForMoments, job.moments_choisis));
+      } else if (renderWholeUpload) {
+        validClips.push(await buildWholeSourceClip(dur));
+        console.log(`[processJob] whole upload ${dur}s → 1 clip, skip moment choice`);
       } else {
       await noteJobEtape(job, jobId, stepPatch("reperage"));
       const garageDiagCounts = { raw: 0, safe: 0 };
@@ -11116,12 +11124,10 @@ async function processJobInner(jobId, ctl = {}) {
       let fittedCount = 0;
       let garagePath = "job";
 
-      // Upload et URL : même detectMoments (durée cible, ou fenêtre manuelle).
-      // Un fichier déjà plus court que durationMax reste un seul clip, comme un Short.
       {
-        // Clip déjà à la bonne durée (Twitch clip, Short…) : GPT ne peut pas extraire
-        // un moment 30–60s d'un fichier de 30s, surtout avec « INTERDIT de commencer au segment 0 ».
+        // Les liens courts restent des candidats entiers dans l'écran de choix.
         const sourceFitsClipRange =
+          !isNewAutoUpload &&
           !isManualWindowed &&
           Number.isFinite(Number(effectiveSec)) &&
           Number(effectiveSec) > 0 &&
@@ -11135,29 +11141,19 @@ async function processJobInner(jobId, ctl = {}) {
           `source=${Math.round(Number(dur) || 0)}s durationMin=${durationMin} durationMax=${durationMax} M=${garageM} N=${garageN} path=${sourceFitsClipRange ? "short" : "job"}`
         );
         if (sourceFitsClipRange) {
-          const start = 0;
           const end =
             Number.isFinite(dur) && dur > 0
               ? dur
               : Number(segmentsForMoments[segmentsForMoments.length - 1]?.end) || 0;
-          if (!(end > start)) {
+          if (!(end > 0)) {
             setError("INVALID_SEGMENT");
             return;
           }
-          const { iStart, iEnd } = segmentIndexesForWindow(start, end);
-          const hook = await generateHookForClip(segmentsForMoments, start, end);
-          validClips.push({
-            iStart,
-            iEnd,
-            start,
-            end,
-            score: 10,
-            type: "source_clip",
-            hook,
-          });
+          const clip = await buildWholeSourceClip(end);
+          validClips.push(clip);
           console.log(
-            `[processJob] skip detectMoments (source ${Math.round(end - start)}s ≤ durationMax=${requestedDurationMax}s) → 1 clip ` +
-              `${start.toFixed?.(1) ?? start}→${end.toFixed?.(1) ?? end} hook=${hook ? "yes" : "no"}`
+            `[processJob] skip detectMoments (source ${Math.round(end)}s ≤ durationMax=${requestedDurationMax}s) → 1 clip ` +
+              `0.0→${end.toFixed(1)} hook=${clip.hook ? "yes" : "no"}`
           );
         } else {
           const detectPlan = clipDetectPlan(job, momentsMax);

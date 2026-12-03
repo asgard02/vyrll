@@ -34,7 +34,7 @@ export async function POST(
 
     const { data: job, error: jobErr } = await supabase
       .from("clip_jobs")
-      .select("id, url, backend_job_id, source_duration_seconds")
+      .select("id, url, backend_job_id")
       .eq("id", jobId)
       .eq("user_id", user.id)
       .maybeSingle();
@@ -55,10 +55,7 @@ export async function POST(
       displayUrl.slice("upload://".length).trim() || "video.mp4";
 
     let uploadId: string | null = null;
-    let durationSec =
-      typeof job.source_duration_seconds === "number"
-        ? Math.round(job.source_duration_seconds)
-        : 0;
+    let durationSec: number;
 
     if (job.backend_job_id) {
       const admin = createAdminClient();
@@ -70,7 +67,6 @@ export async function POST(
       const payload = (bj?.payload ?? {}) as {
         upload_id?: string;
         upload_r2_key?: string;
-        source_duration_seconds?: number;
       };
       if (typeof payload.upload_id === "string" && payload.upload_id.trim()) {
         uploadId = payload.upload_id.trim();
@@ -80,12 +76,6 @@ export async function POST(
       ) {
         const m = payload.upload_r2_key.match(/^uploads\/([^/]+)\//);
         if (m?.[1]) uploadId = m[1];
-      }
-      if (
-        !durationSec &&
-        typeof payload.source_duration_seconds === "number"
-      ) {
-        durationSec = Math.round(payload.source_duration_seconds);
       }
     }
 
@@ -133,8 +123,13 @@ export async function POST(
           { status: infoRes.status === 404 ? 404 : 400 }
         );
       }
-      const d = Number(infoData.duration_seconds);
-      if (Number.isFinite(d) && d > 0) durationSec = Math.round(d);
+      durationSec = Number(infoData.duration_seconds);
+      if (!Number.isFinite(durationSec) || durationSec <= 0) {
+        return NextResponse.json(
+          { error: "Impossible de vérifier la durée du fichier source.", code: "BACKEND_UNAVAILABLE" },
+          { status: 503 }
+        );
+      }
     } catch {
       return NextResponse.json(
         {

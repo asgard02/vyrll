@@ -26,6 +26,7 @@ import { AUTO_HARD_MAX_SOURCE_SEC, AUTO_MAX_SOURCE_SEC, MAX_MANUAL_WINDOW_SEC } 
 import { resolveVideoSourceMetadata } from "@/lib/video-source-metadata";
 import { isClipAgentEnabled } from "@/lib/clip-agent/enabled";
 import { parseAgentIntentContract } from "@/lib/clip-agent/decision";
+import { UPLOAD_CLIP_RANGE } from "@/lib/clips/upload";
 
 // Plages (min, max) en secondes — découpe aux frontières de phrases, pas à la seconde fixe
 const ALLOWED_DURATION_RANGES = [
@@ -168,6 +169,10 @@ export async function POST(request: NextRequest) {
 
     const modeRaw = body?.mode;
     const mode: "auto" | "manual" = modeRaw === "manual" ? "manual" : "auto";
+    if (isUpload && mode === "auto") {
+      durationMin = UPLOAD_CLIP_RANGE.min;
+      durationMax = UPLOAD_CLIP_RANGE.max;
+    }
     const searchWindowStartSec: number | null =
       mode === "manual" && typeof body?.search_window_start_sec === "number"
         ? Math.max(0, Math.round(body.search_window_start_sec))
@@ -198,9 +203,8 @@ export async function POST(request: NextRequest) {
             { status: infoRes.status === 404 ? 400 : infoRes.status }
           );
         }
-        durationSec = Math.round(
-          Number((infoData as { duration_seconds?: number }).duration_seconds) || 0
-        );
+        const uploadDurationSec = Number((infoData as { duration_seconds?: number }).duration_seconds);
+        durationSec = Number.isFinite(uploadDurationSec) ? Math.round(uploadDurationSec) : 0;
       } catch {
         return NextResponse.json(
           { error: "Impossible de vérifier l'upload. Réessaie." },
@@ -454,6 +458,7 @@ export async function POST(request: NextRequest) {
         : {};
 
     // clip_mode = auto|manual ; render_mode reste réservé au layout (normal|split_vertical|visio_split) au done
+    // duration = durée cible, limitée par clip_jobs_duration_check ; la durée réelle est dans source_duration_seconds.
     const basePayload: Record<string, unknown> = {
       user_id: user.id,
       url,
